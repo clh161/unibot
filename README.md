@@ -105,6 +105,10 @@ npm run build   # refresh app/ui/dist, then cargo run as usual
 
 Add `?running`, `?preview`, `?stuck`, `?empty` or `?profile=sample-idle-game` to the preview URL to see other states.
 
+## Contributing 🤝
+
+Pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and the PR flow, and [SECURITY.md](SECURITY.md) to report a vulnerability privately.
+
 ## Structure
 
 ```text
