@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+# Pull requests from forks run with a read-only token and no secrets.
+# Keep this on `pull_request` (never `pull_request_target`) so fork code
+# never runs with write access.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -19,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -37,6 +45,13 @@ jobs:
           npm ci
           npm test
           npm run build
+      - name: Check committed UI build is up to date
+        run: |
+          if ! git diff --quiet -- app/ui/dist; then
+            echo "::error::app/ui/dist is out of date. Run 'npm run build' in app/ui and commit app/ui/dist."
+            git status --short -- app/ui/dist
+            exit 1
+          fi
 
   # The app crate (Tauri panel, profile registry) only builds on macOS.
   macos:
@@ -44,6 +59,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
