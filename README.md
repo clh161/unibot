@@ -1,25 +1,39 @@
 # 🦀 Unibot
 
-Unibot clicks macOS app windows for you, following **colour rules you build in a control panel**, with no code. It works with any app that has a window, and is made for idle and clicker games running on the Mac or inside [iPhone Mirroring](https://support.apple.com/en-us/120421).
+Unibot clicks macOS app windows for you, following **colour rules you build in a control panel**, with no code. It works with any app that has a window, and is made for idle and clicker games.
 
 - 🎨 **No-code rules**: pick colours from screenshots of the window, say where to click, and test every rule on every saved snapshot before running.
 - 🪟 **Background clicks**: iPhone Mirroring windows are clicked without moving your pointer or bringing the window to the front.
 - 🛡️ **Guarded input**: every click needs two matching frames, a cooldown and a fresh capture. **Preview** mode never clicks and only logs what it would do.
 - ⚡ **Native and fast**: capture and the rule loop are Rust; the panel is [Tauri](https://tauri.app) and React in macOS's own WebView.
 
-![Unibot building a colour rule and clicking a game in iPhone Mirroring](docs/demo.gif)
+![Unibot building a colour rule and clicking a game](docs/demo.gif)
 
 > ⚠️ Unibot is a general automation tool and ships no rules for any game. Many games forbid automation in their terms of service. Check them before you use Unibot with a game, and use it at your own risk.
 
+## Requirements 📋
+
+| | |
+|---|---|
+| 🍎 System | macOS. Developed and tested on Apple Silicon with the current macOS; Intel Macs and older macOS versions are untested. |
+| 🦀 Rust | 1.92 or later ([rustup](https://rustup.rs)) |
+| 🛠️ Xcode Command Line Tools | Needed to build: one dependency compiles Objective-C. |
+| 🟩 Node.js | 20 or later, **only** if you change the panel UI. |
+
+There is no prebuilt app yet, so Unibot is built from source.
+
 ## Quick start 🚀
 
-You need a Mac with Rust installed (see `rust-version` in `Cargo.toml`).
-
 ```sh
+xcode-select --install   # once, if the Command Line Tools are not installed yet
+git clone https://github.com/clh161/unibot.git
+cd unibot
 sh scripts/cargo.sh run
 ```
 
-1. The panel opens **paused** on an empty profile called **My game**. Use the pencil next to it to rename it and pick the app whose window it should watch (iPhone Mirroring for iPhone games). You can also choose **New profile** in the Profile menu.
+The first build downloads and compiles the dependencies, so it takes a few minutes.
+
+1. The panel opens **paused** on an empty profile called **My game**. Use the pencil next to it to rename it and pick the app whose window it should watch. You can also choose **New profile** in the Profile menu.
 2. Open the **Rules** tab and press **Capture** to screenshot the window.
 3. Build rules on the snapshot (see below), then go back to **Control** and press **Run**.
 

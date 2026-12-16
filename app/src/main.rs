@@ -24,11 +24,11 @@ fn main() -> Result<()> {
             "screen_recording": screen_recording_allowed(),
             "accessibility": accessibility_allowed(),
             "preview_needs": "Screen Recording",
-            "live_needs": "Screen Recording + Accessibility; iPhone Mirroring is clicked without focus or pointer movement",
+            "live_needs": "Screen Recording + Accessibility",
         }))?,
         Command::Windows => print_json(&Desktop::windows()?)?,
         Command::Capture { window, output } => {
-            let id = watch::select_window(window)?;
+            let id = watch::select_window(Some(window))?;
             let capture = Desktop::capture(id)?;
             save_image(&capture.image, &output)?;
             print_json(

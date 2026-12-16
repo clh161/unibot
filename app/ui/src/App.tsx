@@ -158,7 +158,7 @@ function ProfileDialog({ edit, selected, running, onClose, onDone }: {
     try {
       const list = await backend.listWindows();
       setApps(list);
-      setApp((cur) => cur || (list.includes("iPhone Mirroring") ? "iPhone Mirroring" : list[0] ?? ""));
+      setApp((cur) => cur || (list[0] ?? ""));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -251,7 +251,7 @@ function ProfileDialog({ edit, selected, running, onClose, onDone }: {
             </div>
           )}
           <small>
-            The app that shows the game. For iPhone games use iPhone Mirroring. Open the game first so its app is listed.
+            The app whose window Unibot watches and clicks. Open it first so it is listed.
           </small>
         </label>
         {locked && <div className="modal-error">Pause the bot to edit the profile it is running.</div>}

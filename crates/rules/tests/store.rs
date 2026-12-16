@@ -127,7 +127,7 @@ fn custom_profiles_start_with_an_empty_starter_and_round_trip() {
     assert!(store.load_text("my-game").unwrap().is_none());
     assert!(store.snapshots("my-game").unwrap().is_empty());
 
-    assert_eq!(profile_key("Cookie Clicker!", &[]), "cookie-clicker");
+    assert_eq!(profile_key("Test Game!", &[]), "test-game");
     assert_eq!(
         profile_key("  Tower  Defense 2 ", &["tower-defense-2"]),
         "tower-defense-2-2"
