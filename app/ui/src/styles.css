@@ -280,3 +280,15 @@ kbd {
   animation: spin 0.7s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Control tab. One window size serves both tabs: a narrow window stacks
+   the cards, a wide one puts the activity log beside the controls. */
+.control, .control-main { display: flex; flex-direction: column; gap: 14px; }
+.control { flex: 1; }
+@media (min-width: 860px) {
+  .panel.control-view { height: 100%; }
+  .control { display: grid; grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); min-height: 0; }
+  .control-main { min-height: 0; overflow: auto; }
+  .control .card.activity { min-height: 0; overflow: hidden; }
+  .control .log { max-height: none; min-height: 0; }
+}
