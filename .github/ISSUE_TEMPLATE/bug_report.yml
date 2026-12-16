@@ -1,0 +1,49 @@
+name: 🐛 Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please search existing issues first. For security problems, use the [private report](https://github.com/clh161/unibot/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Create a profile for ...
+        2. Add a rule that ...
+        3. Press Run ...
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Activity log or terminal output
+      description: Paste the relevant lines from the panel's activity log or the terminal. `unibot doctor` output helps for permission problems.
+      render: text
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac
+      placeholder: macOS 27.3, Apple Silicon
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Unibot commit
+      description: Output of `git rev-parse --short HEAD`
+  - type: textarea
+    id: rules
+    attributes:
+      label: Rule JSON (optional)
+      description: If a rule misbehaves, paste it from the panel's JSON button. Remove anything you'd rather not share.
+      render: json
