@@ -1,0 +1,6 @@
+target/
+.tools/
+outputs/
+.DS_Store
+.idea/
+app/gen/

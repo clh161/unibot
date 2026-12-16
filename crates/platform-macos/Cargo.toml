@@ -1,0 +1,23 @@
+[package]
+name = "unibot-platform-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+serde.workspace = true
+unibot-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+xcap = "=0.9.8"
+enigo = "=0.6.1"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSData", "NSArray", "NSDictionary", "NSString", "NSError"] }
+objc2-vision = { version = "0.3", features = ["VNRecognizeTextRequest", "VNRequestHandler", "VNObservation", "VNRequest", "VNTypes"] }
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSGraphicsContext", "objc2-core-graphics"] }
+libc = "0.2"

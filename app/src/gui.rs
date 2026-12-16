@@ -1,0 +1,715 @@
+use crate::{
+    cli::{PanelGame, WatchArgs},
+    control::RunControl,
+    custom, watch,
+    window::{game_window, window_apps},
+};
+use anyhow::{Context, Result};
+use objc2_foundation::{NSString, NSUserDefaults};
+use serde::Serialize;
+use std::{fs, os::unix::process::CommandExt, process::Command};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+use tauri::{
+    Manager, RunEvent, State, WindowEvent,
+    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
+};
+use unibot_core::ActivitySummary;
+use unibot_platform_macos::{
+    Desktop, accessibility_allowed, request_accessibility, request_screen_recording,
+    screen_recording_allowed,
+};
+use unibot_rules::{LiveRules, RuleStore, SnapshotMeta, rules_status};
+const PROFILE_DEFAULTS_KEY: &str = "UnibotProfile";
+
+/// The profile picked last time, saved in this app's macOS preferences.
+fn saved_profile() -> Option<PanelGame> {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = defaults.stringForKey(&NSString::from_str(PROFILE_DEFAULTS_KEY))?;
+    PanelGame::from_key(&key.to_string())
+}
+
+fn save_profile(game: PanelGame) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let value = NSString::from_str(game.key());
+    // SAFETY: An NSString is a valid property-list value for user defaults.
+    unsafe {
+        defaults.setObject_forKey(Some(&value), &NSString::from_str(PROFILE_DEFAULTS_KEY));
+    }
+}
+
+fn enter_app_bundle() -> Result<()> {
+    let executable = std::env::current_exe().context("Cannot locate Unibot executable")?;
+    let directory = executable
+        .parent()
+        .context("Unibot executable has no directory")?;
+    if directory.file_name().is_some_and(|name| name == "MacOS")
+        && directory
+            .parent()
+            .and_then(|path| path.file_name())
+            .is_some_and(|name| name == "Contents")
+    {
+        return Ok(());
+    }
+    // A proper bundle gives an unbundled Cargo executable a stable native app
+    // identity. Replace this process (same PID/stdout), so IDE Stop still owns
+    // the GUI and worker; never launch an orphaned child application.
+    // Every profile shares one app identity, so macOS permissions and the
+    // panel layout apply whichever game is selected.
+    let contents = directory.join("Unibot.app/Contents");
+    let binaries = contents.join("MacOS");
+    fs::create_dir_all(&binaries).context("Cannot prepare Unibot.app")?;
+    fs::write(contents.join("Info.plist"), include_str!("../Info.plist"))?;
+    let bundled = binaries.join("unibot");
+    let staging = binaries.join(format!(".unibot-{}.tmp", std::process::id()));
+    fs::copy(&executable, &staging).context("Cannot prepare control-panel executable")?;
+    fs::rename(&staging, &bundled).context("Cannot update control-panel executable")?;
+    let error = Command::new(&bundled)
+        .args(std::env::args_os().skip(1))
+        .exec();
+    Err(error).context("Cannot start Unibot.app")
+}
+
+/// Everything the React panel needs to draw one frame, polled every 100 ms.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct PanelView {
+    profiles: Vec<ProfileView>,
+    profile: &'static str,
+    preview: bool,
+    state: RunState,
+    detail: String,
+    run_seconds: u64,
+    can_run: bool,
+    can_pause: bool,
+    can_switch: bool,
+    permissions: PermissionsView,
+    activity: ActivitySummary,
+}
+
+/// macOS permissions the selected profile needs, read live so the panel can
+/// tell the user what to switch on instead of failing quietly on Run.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct PermissionsView {
+    screen_recording: bool,
+    accessibility: bool,
+    /// Live clicks need Accessibility; Preview never clicks.
+    accessibility_needed: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct ProfileView {
+    key: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    window_app: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum RunState {
+    Paused,
+    Running,
+    Stopping,
+}
+
+/// Shared between Tauri commands (any thread) and the native workers.
+struct PanelState {
+    control: Arc<RunControl>,
+    finished: Arc<AtomicBool>,
+    preview: bool,
+}
+
+impl PanelState {
+    fn view(&self) -> PanelView {
+        let control = &self.control;
+        let stopped = control.is_stopped();
+        let finished = self.finished.load(Ordering::Acquire);
+        let snapshot = control.snapshot();
+        let game = snapshot.profile;
+        let idle = !stopped && !finished;
+        PanelView {
+            profiles: PanelGame::all()
+                .into_iter()
+                .map(|option| ProfileView {
+                    key: option.key(),
+                    title: option.title(),
+                    subtitle: option.subtitle(),
+                    window_app: option.window_app(),
+                })
+                .collect(),
+            profile: game.key(),
+            preview: self.preview,
+            state: if stopped {
+                RunState::Stopping
+            } else if snapshot.running {
+                RunState::Running
+            } else {
+                RunState::Paused
+            },
+            detail: if stopped {
+                "Stopping the bot…".into()
+            } else {
+                snapshot.detail
+            },
+            run_seconds: control.elapsed().as_secs(),
+            can_run: !snapshot.running && idle && game != PanelGame::None,
+            can_pause: snapshot.running && idle,
+            // A profile can only change while paused, so a running game can
+            // never be swapped for another underneath its clicks.
+            can_switch: !snapshot.running && idle,
+            activity: control.activity_summary(),
+            permissions: PermissionsView {
+                screen_recording: screen_recording_allowed(),
+                accessibility: accessibility_allowed(),
+                accessibility_needed: !self.preview,
+            },
+        }
+    }
+}
+
+#[tauri::command]
+fn panel_view(state: State<'_, PanelState>) -> PanelView {
+    state.view()
+}
+
+#[tauri::command]
+fn run_bot(state: State<'_, PanelState>) {
+    if state.control.profile() != PanelGame::None {
+        state.control.resume();
+    }
+}
+
+#[tauri::command]
+fn pause_bot(state: State<'_, PanelState>) {
+    state.control.pause_because("Pause pressed");
+}
+
+/// Returns false when refused (running, stopping or unknown profile).
+#[tauri::command]
+fn select_profile(state: State<'_, PanelState>, key: String) -> bool {
+    let Some(game) = PanelGame::from_key(&key) else {
+        return false;
+    };
+    let selected = state.control.select(game);
+    if selected {
+        save_profile(game);
+    }
+    selected
+}
+
+/// Puts Unibot in the permission's list (with macOS's own prompt) and opens
+/// that exact System Settings page, so the user only has to flip the switch.
+#[tauri::command]
+fn open_permission(kind: String) -> Result<(), String> {
+    let pane = match kind.as_str() {
+        "accessibility" => {
+            request_accessibility();
+            "Privacy_Accessibility"
+        }
+        "screen-recording" => {
+            request_screen_recording();
+            "Privacy_ScreenCapture"
+        }
+        _ => return Err(format!("Unknown permission `{kind}`")),
+    };
+    Command::new("open")
+        .arg(format!(
+            "x-apple.systempreferences:com.apple.preference.security?{pane}"
+        ))
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Cannot open System Settings: {error}"))
+}
+
+/// Restart Unibot so a new Screen Recording grant takes effect.
+#[tauri::command]
+fn relaunch(app: tauri::AppHandle, state: State<'_, PanelState>) -> Result<(), String> {
+    if state.control.snapshot().running {
+        return Err("Pause the bot before restarting Unibot.".into());
+    }
+    state.control.stop();
+    app.restart()
+}
+
+/// Runs slow work (window lists, screenshots, file I/O) on a background thread.
+/// Sync Tauri commands run on the main thread, so the panel could not redraw
+/// until they finished and looked frozen.
+async fn off_main<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| format!("Background task failed: {error}"))?
+}
+
+/// Apps with a visible window, for the New profile window picker.
+#[tauri::command]
+async fn list_windows() -> Result<Vec<String>, String> {
+    off_main(|| objc2::rc::autoreleasepool(|_| window_apps()).map_err(|error| format!("{error:#}")))
+        .await
+}
+
+/// Make a colour-rule profile and select it (when paused). Returns its key.
+#[tauri::command]
+fn create_profile(
+    state: State<'_, PanelState>,
+    title: String,
+    window_app: String,
+) -> Result<String, String> {
+    let key = custom::create(&store()?, &title, &window_app).map_err(|e| format!("{e:#}"))?;
+    if let Some(game) = PanelGame::from_key(key)
+        && state.control.select(game)
+    {
+        save_profile(game);
+    }
+    Ok(key.into())
+}
+
+#[tauri::command]
+fn update_profile(
+    state: State<'_, PanelState>,
+    key: String,
+    title: String,
+    window_app: String,
+) -> Result<(), String> {
+    let game = panel_game(&key)?;
+    if state.control.profile() == game && state.control.snapshot().running {
+        return Err("Pause the bot before editing its profile.".into());
+    }
+    custom::update(&store()?, &key, &title, &window_app).map_err(|e| format!("{e:#}"))?;
+    if state.control.profile() == game {
+        // Refresh the ready message with the new name or window.
+        state.control.fail(game.ready_message());
+    }
+    Ok(())
+}
+
+/// Delete a profile with its rules and snapshots.
+#[tauri::command]
+fn delete_profile(state: State<'_, PanelState>, key: String) -> Result<(), String> {
+    let game = panel_game(&key)?;
+    let selected = state.control.profile() == game;
+    if selected {
+        let next = PanelGame::all()
+            .into_iter()
+            .find(|other| *other != game)
+            .unwrap_or_default();
+        if !state.control.select(next) {
+            return Err("Pause the bot before deleting its profile.".into());
+        }
+        save_profile(next);
+    }
+    custom::delete(&store()?, &key).map_err(|e| format!("{e:#}"))
+}
+
+fn panel_game(key: &str) -> Result<PanelGame, String> {
+    PanelGame::from_key(key).ok_or_else(|| format!("Unknown profile `{key}`"))
+}
+
+fn store() -> Result<RuleStore, String> {
+    RuleStore::default_location().map_err(|error| format!("{error:#}"))
+}
+
+/// The profile's saved rule file, or an empty one.
+#[tauri::command]
+async fn rules_load(key: String) -> Result<String, String> {
+    off_main(move || {
+        let game = panel_game(&key)?;
+        Ok(store()?
+            .load_text(game.key())
+            .map_err(|error| format!("{error:#}"))?
+            .unwrap_or_else(|| game.starter_rules()))
+    })
+    .await
+}
+
+/// Saves the Rules tab's profile. Returns the rules the bot will skip.
+#[tauri::command]
+async fn rules_save(key: String, json: String) -> Result<Vec<String>, String> {
+    off_main(move || {
+        let game = panel_game(&key)?;
+        store()?
+            .save_text(game.key(), &json)
+            .map_err(|error| format!("{error:#}"))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotView {
+    id: String,
+    name: String,
+    width: u32,
+    height: u32,
+    /// The full-resolution PNG as a data URL.
+    url: String,
+}
+
+fn snapshot_view(meta: SnapshotMeta, png: &std::path::Path) -> Result<SnapshotView, String> {
+    use base64::Engine;
+    let bytes = fs::read(png).map_err(|error| error.to_string())?;
+    Ok(SnapshotView {
+        id: meta.id,
+        name: meta.name,
+        width: meta.width,
+        height: meta.height,
+        url: format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ),
+    })
+}
+
+#[tauri::command]
+async fn snapshot_list(key: String) -> Result<Vec<SnapshotView>, String> {
+    off_main(move || {
+        let game = panel_game(&key)?;
+        store()?
+            .snapshots(game.key())
+            .map_err(|error| format!("{error:#}"))?
+            .into_iter()
+            .map(|(meta, png)| snapshot_view(meta, &png))
+            .collect()
+    })
+    .await
+}
+
+/// Screenshot only the profile's game window (even if covered) and keep it.
+#[tauri::command]
+async fn snapshot_capture(key: String) -> Result<SnapshotView, String> {
+    off_main(move || {
+        let game = panel_game(&key)?;
+        let store = store()?;
+        objc2::rc::autoreleasepool(|_| -> Result<SnapshotView, String> {
+            let window = game_window(game).map_err(|error| format!("{error:#}"))?;
+            let capture = Desktop::capture(window.id).map_err(|error| format!("{error:#}"))?;
+            let geometry = capture.window.geometry;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let id = format!("snap-{}", now.as_millis());
+            let count = store.snapshots(game.key()).map(|l| l.len()).unwrap_or(0);
+            let name = format!("Capture {}", count + 1);
+            let meta = store
+                .save_snapshot(
+                    game.key(),
+                    &capture.image,
+                    geometry.width,
+                    geometry.height,
+                    &id,
+                    &name,
+                )
+                .map_err(|error| format!("{error:#}"))?;
+            let png = store
+                .root()
+                .join("snapshots")
+                .join(game.key())
+                .join(format!("{id}.png"));
+            snapshot_view(meta, &png)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn snapshot_delete(key: String, id: String) -> Result<(), String> {
+    off_main(move || {
+        let game = panel_game(&key)?;
+        store()?
+            .delete_snapshot(game.key(), &id)
+            .map_err(|error| format!("{error:#}"))
+    })
+    .await
+}
+
+fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let quit = MenuItem::with_id(app, "quit", "Quit Unibot", true, Some("CmdOrCtrl+Q"))?;
+    Menu::with_items(
+        app,
+        &[
+            &Submenu::with_items(
+                app,
+                "Unibot",
+                true,
+                &[
+                    &PredefinedMenuItem::hide(app, None)?,
+                    &PredefinedMenuItem::separator(app)?,
+                    &quit,
+                ],
+            )?,
+            &Submenu::with_items(
+                app,
+                "Edit",
+                true,
+                &[
+                    &PredefinedMenuItem::copy(app, None)?,
+                    &PredefinedMenuItem::select_all(app, None)?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app,
+                "Window",
+                true,
+                &[&PredefinedMenuItem::minimize(app, None)?],
+            )?,
+        ],
+    )
+}
+
+pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
+    enter_app_bundle()?;
+    if let Err(error) = RuleStore::default_location().and_then(|store| custom::load(&store)) {
+        eprintln!("Cannot load saved profiles: {error:#}");
+    }
+    let game = profile
+        .as_deref()
+        .and_then(PanelGame::from_key)
+        .or_else(saved_profile)
+        .unwrap_or_else(PanelGame::first);
+    save_profile(game);
+    let control = Arc::new(RunControl::new(false));
+    control.select(game);
+    control.fail(game.ready_message());
+    let finished = Arc::new(AtomicBool::new(false));
+    let signal_control = Arc::clone(&control);
+    ctrlc::set_handler(move || signal_control.stop())?;
+
+    let worker_control = Arc::clone(&control);
+    let worker_finished = Arc::clone(&finished);
+    let worker = thread::spawn(move || {
+        let outcome = std::panic::catch_unwind(|| {
+            let args = WatchArgs::for_panel(preview);
+            while !worker_control.is_stopped() {
+                let Some(token) = worker_control.frame() else {
+                    thread::sleep(Duration::from_millis(20));
+                    continue;
+                };
+                // Read the profile on every pass: the picker may have changed it
+                // while paused. Each profile keeps its existing behaviour.
+                let game = worker_control.profile();
+                match game {
+                    PanelGame::None => {
+                        worker_control.pause_because("there is no profile yet");
+                    }
+                    // Runs the rules the Rules tab saved, and picks up edits
+                    // made while running.
+                    PanelGame::Custom(key) => {
+                        let result = RuleStore::default_location()
+                            .and_then(|store| LiveRules::new(store, key))
+                            .and_then(|live| {
+                                worker_control.activity(token, &rules_status(live.profile()));
+                                let app = game
+                                    .window_app()
+                                    .context("This profile was deleted; pick another")?;
+                                watch::rules_session(
+                                    &args,
+                                    &worker_control,
+                                    game.title(),
+                                    app,
+                                    live,
+                                )
+                            });
+                        match result {
+                            Err(error) if worker_control.profile() == game => {
+                                worker_control.log_error(&format!("{error:#}"));
+                                worker_control.fail(format!("{error:#}"))
+                            }
+                            Ok(())
+                                if !worker_control.is_stopped()
+                                    && worker_control.profile() == game =>
+                            {
+                                worker_control.pause_because("the game session ended")
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        });
+        if outcome.is_err() {
+            worker_control.fail("Bot worker stopped unexpectedly. Restart Unibot.".into());
+        }
+        worker_finished.store(true, Ordering::Release);
+    });
+    let state = PanelState {
+        control: Arc::clone(&control),
+        finished: Arc::clone(&finished),
+        preview,
+    };
+    let close_control = Arc::clone(&control);
+    let menu_control = Arc::clone(&control);
+    let exit_control = Arc::clone(&control);
+    let exit_finished = Arc::clone(&finished);
+    let app = tauri::Builder::default()
+        // Remembers the panel's position and size; every profile, preview and
+        // live share the same layout.
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .manage(state)
+        .menu(app_menu)
+        .on_menu_event(move |_, event| {
+            if event.id() == "quit" {
+                menu_control.stop();
+            }
+        })
+        .on_window_event(move |_, event| {
+            // Closing stops the bot first; the app exits once the worker has
+            // released any mouse press (see the watcher below).
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                close_control.stop();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            panel_view,
+            run_bot,
+            pause_bot,
+            select_profile,
+            open_permission,
+            relaunch,
+            list_windows,
+            create_profile,
+            update_profile,
+            delete_profile,
+            rules_load,
+            rules_save,
+            snapshot_list,
+            snapshot_capture,
+            snapshot_delete
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let control = Arc::clone(&control);
+            let finished = Arc::clone(&finished);
+            thread::spawn(move || {
+                while !(control.is_stopped() && finished.load(Ordering::Acquire)) {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                handle.exit(0);
+            });
+            set_dock_icon();
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_focus();
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .context("Cannot open the Unibot control panel")?;
+    app.run(move |_, event| {
+        match event {
+            // Cmd-Q, Dock Quit or the last window closing: stop the bot and
+            // keep running until the worker has finished its current click.
+            RunEvent::ExitRequested { api, .. }
+                if !(exit_control.is_stopped() && exit_finished.load(Ordering::Acquire)) =>
+            {
+                exit_control.stop();
+                api.prevent_exit();
+            }
+            RunEvent::Exit => {
+                exit_control.stop();
+            }
+            _ => {}
+        }
+    });
+    let _ = worker.join();
+    Ok(())
+}
+
+/// The app icon, shown in the Dock while Unibot runs.
+const DOCK_ICON: &[u8] = include_bytes!("../icons/icon-1024.png");
+
+/// `cargo run` starts a bare binary, not a bundled `.app`, so macOS has no
+/// icon file to read and the Dock shows a blank tile. Setting the image on
+/// the running NSApplication gives every launch the Unibot icon.
+fn set_dock_icon() {
+    use objc2::AllocAnyThread;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{MainThreadMarker, NSData};
+
+    // Tauri runs `setup` on the main thread; skip quietly if it ever does not.
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(DOCK_ICON);
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        let app = NSApplication::sharedApplication(mtm);
+        unsafe { app.setApplicationIconImage(Some(&image)) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(preview: bool) -> PanelState {
+        PanelState {
+            control: Arc::new(RunControl::new(false)),
+            finished: Arc::new(AtomicBool::new(false)),
+            preview,
+        }
+    }
+
+    #[test]
+    fn view_lists_every_profile_and_only_allows_switching_while_paused() {
+        let _lock = crate::custom::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let state = state(true);
+        let view = state.view();
+        assert_eq!(view.profiles.len(), PanelGame::all().len());
+        // With no profile selected there is nothing to run.
+        assert_eq!(view.profile, "");
+        assert!(!view.can_run && view.can_switch);
+        assert!(!view.permissions.accessibility_needed);
+
+        assert!(state.control.select(PanelGame::Custom("my-game")));
+        let view = state.view();
+        assert_eq!(view.profile, "my-game");
+        assert!(view.preview);
+        assert_eq!(view.state, RunState::Paused);
+        assert!(view.can_run && view.can_switch && !view.can_pause);
+
+        state.control.resume();
+        let view = state.view();
+        assert_eq!(view.state, RunState::Running);
+        assert!(view.can_pause && !view.can_run && !view.can_switch);
+
+        state.control.stop();
+        let view = state.view();
+        assert_eq!(view.state, RunState::Stopping);
+        assert!(!view.can_run && !view.can_pause && !view.can_switch);
+    }
+
+    #[test]
+    fn view_serialises_with_the_field_names_the_react_panel_reads() {
+        let _lock = crate::custom::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let json = serde_json::to_value(state(false).view()).unwrap();
+        for key in [
+            "profiles",
+            "profile",
+            "preview",
+            "state",
+            "detail",
+            "runSeconds",
+            "canRun",
+            "canPause",
+            "canSwitch",
+            "permissions",
+            "activity",
+        ] {
+            assert!(json.get(key).is_some(), "missing {key}");
+        }
+        assert_eq!(json["state"], "paused");
+    }
+}

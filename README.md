@@ -1,0 +1,120 @@
+# 🦀 Unibot
+
+Unibot clicks macOS app windows for you, following **colour rules you build in a control panel**, with no code. It works with any app that has a window, and is made for idle and clicker games running on the Mac or inside [iPhone Mirroring](https://support.apple.com/en-us/120421).
+
+- 🎨 **No-code rules**: pick colours from screenshots of the window, say where to click, and test every rule on every saved snapshot before running.
+- 🪟 **Background clicks**: iPhone Mirroring windows are clicked without moving your pointer or bringing the window to the front.
+- 🛡️ **Guarded input**: every click needs two matching frames, a cooldown and a fresh capture. **Preview** mode never clicks and only logs what it would do.
+- ⚡ **Native and fast**: capture and the rule loop are Rust; the panel is [Tauri](https://tauri.app) and React in macOS's own WebView.
+
+> ⚠️ Unibot is a general automation tool and ships no rules for any game. Many games forbid automation in their terms of service. Check them before you use Unibot with a game, and use it at your own risk.
+
+## Quick start 🚀
+
+You need a Mac with Rust installed (see `rust-version` in `Cargo.toml`).
+
+```sh
+sh scripts/cargo.sh run
+```
+
+1. The panel opens **paused** on an empty profile called **My game**. Use the pencil next to it to rename it and pick the app whose window it should watch (iPhone Mirroring for iPhone games). You can also choose **New profile** in the Profile menu.
+2. Open the **Rules** tab and press **Capture** to screenshot the window.
+3. Build rules on the snapshot (see below), then go back to **Control** and press **Run**.
+
+macOS asks for two permissions, granted to the app that launches Unibot (Unibot itself, Terminal or your IDE):
+
+- **Screen Recording** to capture the window.
+- **Accessibility** (called **Device Control and Data Access** on newer macOS) to click. Preview mode does not need it.
+
+The panel shows which permission is missing and opens the right System Settings page. `unibot doctor` prints the same check.
+
+## Colour rules 🎨
+
+- **Rules** run top to bottom, and the first match wins. Each rule has *When* (colour checks), *Do* (click a fixed point, or where a region found its colour), *Then* (wait, or wait until a screen shows) and a cooldown.
+- **Screens** are named checks, such as "City" or "Market open", that many rules can share.
+- **Pick colour** adds a pixel check from the snapshot, **Region** searches an area, and **Click target** sets where to click. The tolerance slider paints every pixel the check would accept, and every check shows ✓/✗ with the colour difference.
+- **Test on every snapshot** shows what each rule does on all saved snapshots, and the strip shows which rule the bot would click on each.
+- Rule edits take effect while running. Rules with no checks yet are kept but skipped.
+
+`profiles/sample-idle-game.json` is an example rule file for an imaginary idle game. Paste it into a profile with the **JSON** button to see how rules fit together.
+
+### Where your data lives
+
+| What | Where |
+|---|---|
+| Profiles | `~/Library/Application Support/Unibot/profiles.json` |
+| Rules | `…/Unibot/rules/<profile>.json` |
+| Snapshots | `…/Unibot/snapshots/<profile>/` |
+
+Set `UNIBOT_DATA_DIR` to use another folder. Nothing leaves your Mac.
+
+## Running and pausing ⏯️
+
+- **Run** starts the selected profile from fresh screenshots. **Pause** stops new clicks; any click already pressed finishes its release.
+- The profile can only be changed while paused, and switching invalidates every earlier observation, so the old profile can never click after a switch.
+- The status line and activity log say what the bot did and why it paused (Pause pressed, an error, or the window going away). If nothing was clicked for 3 minutes, the panel warns that the bot may be stuck.
+- The panel remembers the last profile and its own size and position. Closing it stops the bot.
+- iPhone Mirroring windows are clicked in the background. Other apps are clicked only while their window is in front.
+
+## Command line 💻
+
+```sh
+sh scripts/cargo.sh run                              # open the panel on the last profile
+sh scripts/cargo.sh run -- gui --profile my-game     # open it with a profile selected
+sh scripts/cargo.sh run -- gui --preview             # never click, only log
+sh scripts/cargo.sh run -- doctor                    # check permissions
+sh scripts/cargo.sh run -- windows                   # list windows and their IDs
+sh scripts/cargo.sh run -- capture --window ID --output outputs/game.png
+sh scripts/cargo.sh run -p unibot --example pixels -- outputs/game.png 27,1114
+```
+
+`scripts/cargo.sh` uses a toolchain in `.tools/` when present, otherwise your installed Cargo. The `pixels` example prints the RGBA value and normalized position of pixels in a screenshot. `outputs/` is gitignored.
+
+In RustRover, pick the shared **Unibot** run configuration in `.run/`.
+
+## Editing the panel UI 🧩
+
+The React app lives in `app/ui/`. Its built files in `app/ui/dist/` are committed and embedded in the binary, so `cargo run` needs no Node.js. To change the UI (Node.js 20+):
+
+```sh
+cd app/ui
+npm install
+npm run dev     # browser preview with a simulated backend at http://localhost:1420
+npm test        # Vitest tests for the rule logic and profile flows
+npm run build   # refresh app/ui/dist, then cargo run as usual
+```
+
+Add `?running`, `?preview`, `?stuck`, `?empty` or `?profile=sample-idle-game` to the preview URL to see other states.
+
+## Structure
+
+```text
+crates/core/              Geometry, colour detection, observations, activity log, action gate
+crates/rules/             Rule file format, evaluation and the on-disk profile store
+crates/platform-macos/    Window capture, permissions and guarded (background) input
+app/                      Tauri control panel, run loop and CLI
+app/ui/                   React panel and rule editor
+```
+
+## Limits
+
+- macOS only. A Windows or Linux port needs a new platform crate.
+- Background clicks are verified for iPhone Mirroring only. They use native NSEvent/CGEvent window routing, including the private `CGEventSetWindowLocation` symbol; if it is unavailable, Unibot reports an error instead of clicking globally.
+- Minimized or hidden windows and a locked Mac are not supported.
+- Screen checks target 50 ms and every click has a 50 ms minimum cooldown, but capture can take longer, so this is a target and not a guaranteed rate.
+
+## Development
+
+```sh
+sh scripts/cargo.sh test --workspace
+sh scripts/cargo.sh fmt --all -- --check
+sh scripts/cargo.sh clippy --workspace --all-targets -- -D warnings
+```
+
+CI runs the core tests and UI tests on Linux, and clippy and the app tests on macOS.
+
+References: [xcap](https://github.com/nashaofu/xcap), [Enigo](https://github.com/enigo-rs/enigo).
+
+## License 📄
+
+Unibot is released under the [MIT License](LICENSE).

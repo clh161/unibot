@@ -1,0 +1,30 @@
+[package]
+name = "unibot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2.5", features = [] }
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+unibot-core.workspace = true
+unibot-rules = { path = "../crates/rules" }
+base64 = "0.22"
+unibot-platform-macos = { path = "../crates/platform-macos" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# custom-protocol serves the embedded app/ui/dist in every build; without it
+# debug builds (cargo run, RustRover) would load a dev server and show a blank window.
+tauri = { version = "2.13", features = ["custom-protocol"] }
+tauri-plugin-window-state = "2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSThread", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }

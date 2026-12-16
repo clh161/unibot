@@ -1,0 +1,607 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { backend, isMock, type ActivityEvent, type PanelView, type Permission, type Profile } from "./backend";
+import RulesView from "./rules/RulesView";
+
+type Tab = "control" | "rules";
+
+/** The Rules tab needs room for the snapshot: widen the native window while it is open. */
+async function fitWindow(tab: Tab) {
+  if (isMock) return;
+  try {
+    const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
+    const win = getCurrentWindow();
+    const scale = await win.scaleFactor();
+    const size = (await win.innerSize()).toLogical(scale);
+    if (tab === "rules" && size.width < 1100) {
+      sessionStorage.setItem("unibot.controlSize", JSON.stringify([size.width, size.height]));
+      await win.setSize(new LogicalSize(1240, Math.max(size.height, 860)));
+    } else if (tab === "control") {
+      const saved = sessionStorage.getItem("unibot.controlSize");
+      if (saved) {
+        const [w, h] = JSON.parse(saved) as [number, number];
+        sessionStorage.removeItem("unibot.controlSize");
+        await win.setSize(new LogicalSize(w, h));
+      }
+    }
+  } catch {
+    // Resizing is a convenience; the window can still be resized by hand.
+  }
+}
+
+const POLL_MS = 100;
+
+function usePanel() {
+  const [view, setView] = useState<PanelView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const refresh = useCallback(async () => {
+    try {
+      setView(await backend.view());
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+  useEffect(() => {
+    refresh();
+    const id = window.setInterval(refresh, POLL_MS);
+    return () => window.clearInterval(id);
+  }, [refresh]);
+  return { view, error, refresh };
+}
+
+function formatDuration(total: number) {
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => n.toString().padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+function ProfilePicker({ view, onPick, onEdit, onNew }: {
+  view: PanelView;
+  onPick: (key: string) => void;
+  onEdit: (p: Profile) => void;
+  onNew: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const current: Profile = view.profiles.find((p) => p.key === view.profile) ??
+    view.profiles[0] ?? { key: "", title: "No profile", subtitle: "Make one with New profile", windowApp: null };
+  const locked = !view.canSwitch;
+
+  useEffect(() => {
+    if (locked) setOpen(false);
+  }, [locked]);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+
+  return (
+    <section className="profile-row" aria-label="Profile">
+      <span className="eyebrow">Profile</span>
+      <div className="dropdown" ref={root}>
+        <button
+          className={"dropdown-trigger" + (open ? " open" : "")}
+          disabled={locked}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          title={locked && view.state === "running" ? "Pause to switch profile" : current.subtitle}
+          onClick={() => setOpen((o) => !o)}
+        >
+          <span className="profile-icon small"><ProfileIcon profile={current} /></span>
+          <span className="dropdown-label">{current.title}</span>
+          {locked && view.state === "running" ? <LockIcon /> : <ChevronIcon />}
+        </button>
+        {open && (
+          <ul className="dropdown-menu" role="listbox">
+            {view.profiles.map((p) => {
+              const active = p.key === view.profile;
+              return (
+                <li key={p.key} className="dropdown-row">
+                  <button
+                    role="option"
+                    aria-selected={active}
+                    className={"dropdown-item" + (active ? " active" : "")}
+                    onClick={() => {
+                      setOpen(false);
+                      if (!active) onPick(p.key);
+                    }}
+                  >
+                    <span className="profile-icon small"><ProfileIcon profile={p} /></span>
+                    <span className="profile-text">
+                      <span className="profile-title">{p.title}</span>
+                      <span className="profile-sub">{p.subtitle}</span>
+                    </span>
+                    {active && <CheckIcon />}
+                  </button>
+                  <button
+                    className="row-edit"
+                    title={`Edit ${p.title}`}
+                    onClick={() => {
+                      setOpen(false);
+                      onEdit(p);
+                    }}
+                  >
+                    <PencilIcon />
+                  </button>
+                </li>
+              );
+            })}
+            <li>
+              <button
+                className="dropdown-item new-profile"
+                onClick={() => {
+                  setOpen(false);
+                  onNew();
+                }}
+              >
+                <span className="profile-icon small">＋</span>
+                <span className="profile-text">
+                  <span className="profile-title">New profile</span>
+                  <span className="profile-sub">Colour rules for any game window</span>
+                </span>
+              </button>
+            </li>
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Create a colour-rule profile, or rename / retarget / delete one. */
+function ProfileDialog({ edit, selected, running, onClose, onDone }: {
+  edit?: Profile;
+  selected: boolean;
+  running: boolean;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [title, setTitle] = useState(edit?.title ?? "");
+  const [app, setApp] = useState(edit?.windowApp ?? "");
+  const [apps, setApps] = useState<string[]>([]);
+  const [loadingApps, setLoadingApps] = useState(true);
+  const [other, setOther] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const locked = selected && running;
+
+  const loadApps = useCallback(async () => {
+    setLoadingApps(true);
+    try {
+      const list = await backend.listWindows();
+      setApps(list);
+      setApp((cur) => cur || (list.includes("iPhone Mirroring") ? "iPhone Mirroring" : list[0] ?? ""));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoadingApps(false);
+    }
+  }, []);
+  useEffect(() => {
+    loadApps();
+  }, [loadApps]);
+  useEffect(() => {
+    if (!armed) return;
+    const t = window.setTimeout(() => setArmed(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [armed]);
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [onClose]);
+
+  const options = app && !apps.includes(app) ? [app, ...apps] : apps;
+  const run = async (f: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await f();
+      onDone();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = () =>
+    run(() => (edit ? backend.updateProfile(edit.key, title, app) : backend.createProfile(title, app)));
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <form
+        className="modal"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <h2>{edit ? `Edit ${edit.title}` : "New profile"}</h2>
+        <p className="modal-sub">
+          {edit
+            ? "Its rules and snapshots stay the same."
+            : "A profile clicks by colour rules you build in the Rules tab. No code needed."}
+        </p>
+        <label className="modal-field">
+          <span>Name</span>
+          <input autoFocus value={title} placeholder="e.g. My idle game" onChange={(e) => setTitle(e.target.value)} />
+        </label>
+        <label className="modal-field">
+          <span>Game window</span>
+          {other ? (
+            <input value={app} placeholder="App name, e.g. Safari" onChange={(e) => setApp(e.target.value)} />
+          ) : (
+            <div className="modal-row">
+              <select
+                value={app}
+                disabled={loadingApps}
+                aria-busy={loadingApps}
+                onChange={(e) => (e.target.value === "__other" ? (setOther(true), setApp("")) : setApp(e.target.value))}
+              >
+                {loadingApps && options.length === 0 && <option value="">Looking for windows…</option>}
+                {!loadingApps && options.length === 0 && <option value="">No windows found</option>}
+                {options.map((a) => (
+                  <option key={a} value={a}>{a}</option>
+                ))}
+                <option value="__other">Type another app…</option>
+              </select>
+              <button
+                type="button"
+                className="btn-small"
+                title="Look for windows again"
+                onClick={loadApps}
+                disabled={loadingApps}
+              >
+                {loadingApps ? (
+                  <>
+                    <span className="spinner" aria-hidden="true" /> Looking…
+                  </>
+                ) : (
+                  "Refresh"
+                )}
+              </button>
+            </div>
+          )}
+          <small>
+            The app that shows the game. For iPhone games use iPhone Mirroring. Open the game first so its app is listed.
+          </small>
+        </label>
+        {locked && <div className="modal-error">Pause the bot to edit the profile it is running.</div>}
+        {error && <div className="modal-error">{error}</div>}
+        <div className="modal-actions">
+          {edit && (
+            <button
+              type="button"
+              className={"btn-small danger" + (armed ? " armed" : "")}
+              disabled={busy || locked}
+              onClick={() => (armed ? run(() => backend.deleteProfile(edit.key)) : setArmed(true))}
+            >
+              {armed ? "Click again to delete rules and snapshots" : "Delete profile"}
+            </button>
+          )}
+          <span className="spacer" />
+          <button type="button" className="btn-small" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn-small primary-blue" disabled={busy || locked || !title.trim() || !app.trim()}>
+            {edit ? "Save" : "Create profile"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function ago(secs: number) {
+  if (secs < 60) return `${secs}s`;
+  const m = Math.floor(secs / 60);
+  return m < 60 ? `${m}m ${secs % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/** Shown while running with no click for 3 minutes: the bot may be stuck. */
+function StuckBanner({ view, onCapture }: { view: PanelView; onCapture: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!view.activity.stuck) return null;
+  return (
+    <section className="card stuck" role="alert">
+      <div className="permission-head">
+        <ShieldIcon />
+        <b>No clicks for {ago(view.activity.sinceLast ?? 0)}</b>
+      </div>
+      <p>The game may be on a screen none of your rules handle. Capture it and add a rule for it.</p>
+      {error && <p className="stuck-error">{error}</p>}
+      <div className="permission-actions">
+        <button
+          className="btn-small primary"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError(null);
+            try {
+              await onCapture();
+            } catch (e) {
+              setError(String(e));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? "Capturing…" : "Capture now"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour12: false });
+
+function LogRow({ e }: { e: ActivityEvent }) {
+  return (
+    <li className={"log-row log-" + e.kind}>
+      <span className="log-time">{clock(e.atMs)}</span>
+      <span className="log-text">{e.text}</span>
+    </li>
+  );
+}
+
+function ActivityCard({ view }: { view: PanelView }) {
+  const a = view.activity;
+  const top = a.rules[0]?.count ?? 1;
+  const previewOnly = view.preview;
+  return (
+    <section className="card activity">
+      <div className="metrics">
+        <div className="metric">
+          <b>{a.total}</b>
+          <span>{previewOnly ? "clicks (preview sends none)" : "clicks"}</span>
+        </div>
+        <div className="metric">
+          <b>{a.perMinute}</b>
+          <span>last minute</span>
+        </div>
+        <div className="metric">
+          <b>{a.sinceLast === null ? "—" : ago(a.sinceLast)}</b>
+          <span>since last click</span>
+        </div>
+      </div>
+      {a.rules.length > 0 && (
+        <ul className="rule-bars">
+          {a.rules.slice(0, 6).map((r) => (
+            <li key={r.rule}>
+              <span className="bar-name" title={r.rule}>{r.rule}</span>
+              <span className="bar-track">
+                <span className="bar-fill" style={{ width: `${Math.max(4, (r.count / top) * 100)}%` }} />
+              </span>
+              <span className="bar-count">×{r.count}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="section-head">
+        <span className="eyebrow">Log</span>
+        <span className="hint">latest {a.log.length} of 50</span>
+      </div>
+      {a.log.length === 0 ? (
+        <div className="empty small">Press Run. Clicks, matches and errors show up here.</div>
+      ) : (
+        <ol className="log">
+          {a.log.map((e, i) => (
+            <LogRow key={`${e.atMs}-${i}`} e={e} />
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function StatusCard({ view }: { view: PanelView }) {
+  const label = { running: "Running", paused: "Paused", stopping: "Stopping…" }[view.state];
+  return (
+    <section className={`card status status-${view.state}`}>
+      <div className="status-row">
+        <span className="status-pill">
+          <span className="dot" />
+          {label}
+        </span>
+        <span className="runtime" title="Time spent running">
+          <ClockIcon /> {formatDuration(view.runSeconds)}
+        </span>
+      </div>
+      <p className="detail">{view.state === "stopping" ? "Stopping the bot…" : view.detail}</p>
+    </section>
+  );
+}
+
+/** Missing macOS permissions the selected profile needs to Run. */
+function missingPermissions(view: PanelView): Permission[] {
+  const p = view.permissions;
+  const out: Permission[] = [];
+  if (!p.screenRecording) out.push("screen-recording");
+  if (p.accessibilityNeeded && !p.accessibility) out.push("accessibility");
+  return out;
+}
+
+const PERMISSION_TEXT: Record<Permission, { title: string; why: string; page: string; after: string }> = {
+  accessibility: {
+    title: "Allow Unibot to click",
+    why: "Live mode sends clicks to the game, which macOS only allows for apps under Accessibility.",
+    page: "Accessibility",
+    after: "This card goes away by itself once it is on. Then press Run.",
+  },
+  "screen-recording": {
+    title: "Allow Unibot to see the game",
+    why: "Unibot reads the game window's pixels, which macOS only allows for apps under Screen & System Audio Recording.",
+    page: "Screen & System Audio Recording",
+    after: "macOS applies this after a restart, so press Restart Unibot once it is on.",
+  },
+};
+
+function PermissionCard({ kind, onOpen, onRelaunch }: { kind: Permission; onOpen: () => void; onRelaunch: () => void }) {
+  const t = PERMISSION_TEXT[kind];
+  return (
+    <section className="card permission" role="alert">
+      <div className="permission-head">
+        <ShieldIcon />
+        <b>{t.title}</b>
+      </div>
+      <p>{t.why}</p>
+      <ol>
+        <li>
+          Press <b>Open {t.page} settings</b>. macOS may also ask you directly.
+        </li>
+        <li>
+          Turn on <b>Unibot</b> in the list. If it is missing, press <b>+</b> and choose Unibot.
+        </li>
+        <li>{t.after}</li>
+      </ol>
+      <div className="permission-actions">
+        <button className="btn-small primary" onClick={onOpen}>
+          Open {t.page} settings
+        </button>
+        {kind === "screen-recording" && (
+          <button className="btn-small" onClick={onRelaunch}>
+            Restart Unibot
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Controls({ view, onRun, onPause }: { view: PanelView; onRun: () => void; onPause: () => void }) {
+  const blocked = missingPermissions(view).length > 0;
+  return (
+    <div className="controls">
+      <button
+        className="btn btn-run"
+        disabled={!view.canRun || blocked}
+        title={blocked ? "Allow the permission above first" : undefined}
+        onClick={onRun}
+      >
+        <PlayIcon /> Run
+      </button>
+      <button className="btn btn-pause" disabled={!view.canPause} onClick={onPause}>
+        <PauseIcon /> Pause
+      </button>
+    </div>
+  );
+}
+
+export default function App() {
+  const { view, error, refresh } = usePanel();
+  const [tab, setTab] = useState<Tab>(() => (new URLSearchParams(location.search).has("rules") ? "rules" : "control"));
+  const [dialog, setDialog] = useState<{ edit?: Profile } | null>(null);
+  const pickTab = (t: Tab) => {
+    setTab(t);
+    fitWindow(t);
+  };
+  const act = useCallback(
+    async (f: () => Promise<unknown>) => {
+      await f();
+      refresh();
+    },
+    [refresh],
+  );
+
+  if (!view) {
+    return <div className="loading">{error ? `Cannot reach Unibot: ${error}` : "Starting Unibot…"}</div>;
+  }
+
+  return (
+    <main className={"panel" + (isMock ? "" : " native") + (tab === "rules" ? " wide" : "")}>
+      {/* The window uses an overlay title bar: this strip sits beside the
+          traffic lights and lets the window be dragged. */}
+      {!isMock && <div className="titlebar" data-tauri-drag-region />}
+      <header className="top" data-tauri-drag-region>
+        <div className="brand">
+          <span className="logo">
+            <BotIcon />
+          </span>
+          <span className="brand-text">Unibot</span>
+        </div>
+        <nav className="tabs" aria-label="View">
+          <button className={tab === "control" ? "on" : ""} onClick={() => pickTab("control")}>Control</button>
+          <button className={tab === "rules" ? "on" : ""} onClick={() => pickTab("rules")}>Rules</button>
+        </nav>
+        <span className={"mode " + (view.preview ? "mode-preview" : "mode-live")}>
+          {view.preview ? "Preview · no clicks" : "Live"}
+        </span>
+      </header>
+
+      {tab === "rules" ? (
+        view.profiles.length ? (
+          <RulesView key={view.profile} owner={view.profiles.find((p) => p.key === view.profile) ?? view.profiles[0]} />
+        ) : (
+          <section className="rules"><div className="empty">Make a profile first: open the Control tab and pick New profile.</div></section>
+        )
+      ) : (
+        <>
+          <ProfilePicker
+            view={view}
+            onPick={(key) => act(() => backend.selectProfile(key))}
+            onEdit={(p) => setDialog({ edit: p })}
+            onNew={() => setDialog({})}
+          />
+          {dialog && (
+            <ProfileDialog
+              edit={dialog.edit}
+              selected={dialog.edit?.key === view.profile}
+              running={view.state === "running"}
+              onClose={() => setDialog(null)}
+              onDone={() => {
+                setDialog(null);
+                refresh();
+              }}
+            />
+          )}
+          {missingPermissions(view).map((kind) => (
+            <PermissionCard
+              key={kind}
+              kind={kind}
+              onOpen={() => act(() => backend.openPermission(kind))}
+              onRelaunch={() => act(() => backend.relaunch())}
+            />
+          ))}
+          <StuckBanner
+            view={view}
+            onCapture={async () => {
+              await backend.captureSnapshot(view.profile);
+              pickTab("rules");
+            }}
+          />
+          <StatusCard view={view} />
+          <Controls view={view} onRun={() => act(() => backend.run())} onPause={() => act(() => backend.pause())} />
+          <ActivityCard view={view} />
+          {isMock && <div className="mock-note">Browser preview · simulated data</div>}
+        </>
+      )}
+    </main>
+  );
+}
+
+/* ---------- icons (inline so the panel works offline) ---------- */
+const svg = { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+const PlayIcon = () => (<svg {...svg}><path d="M7 4.5v15l12-7.5z" fill="currentColor" /></svg>);
+const PauseIcon = () => (<svg {...svg}><rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor" /><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor" /></svg>);
+const LockIcon = () => (<svg {...svg} width={12} height={12}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>);
+const ClockIcon = () => (<svg {...svg} width={13} height={13}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>);
+const BotIcon = () => (<svg {...svg} width={18} height={18}><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 4v4M9 14h.01M15 14h.01" /></svg>);
+const PencilIcon = () => (<svg {...svg} width={13} height={13}><path d="M4 20h4L19 9l-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></svg>);
+const ProfileIcon = ({ profile }: { profile: Profile }) =>
+  <span className="letter-icon">{profile.title.trim().charAt(0).toUpperCase() || "?"}</span>;
+const ShieldIcon = () => (<svg {...svg} width={18} height={18}><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.2 7.5 9.5 4.3-1.3 7.5-4.9 7.5-9.5V6L12 3Z" /><path d="M12 8v4.5M12 16h.01" /></svg>);
+const ChevronIcon = () => (<svg {...svg} width={14} height={14}><path d="m6 9 6 6 6-6" /></svg>);
+const CheckIcon = () => (<svg {...svg} width={14} height={14}><path d="M5 12.5 10 17l9-10" /></svg>);

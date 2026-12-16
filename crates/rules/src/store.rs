@@ -1,0 +1,321 @@
+//! Where the panel keeps each profile's rule file and captured snapshots, so
+//! the Rules tab and the bot loop read the same rules.
+//!
+//! ```text
+//! <root>/rules/<profile>.json
+//! <root>/snapshots/<profile>/<id>.png   (full-resolution window capture)
+//! <root>/snapshots/<profile>/<id>.json  (name and window size in points)
+//! ```
+use crate::RuleProfile;
+use anyhow::{Context, Result, ensure};
+use image::RgbaImage;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct RuleStore {
+    root: PathBuf,
+}
+
+/// A profile the user made in the panel: a name, the app whose window it
+/// watches, and (in `rules/<key>.json`) its colour rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomProfile {
+    pub key: String,
+    pub title: String,
+    /// The macOS app that owns the game window, e.g. "iPhone Mirroring".
+    pub window_app: String,
+}
+
+impl CustomProfile {
+    /// The empty profile a fresh install starts with.
+    pub fn starter() -> Self {
+        Self {
+            key: "my-game".into(),
+            title: "My game".into(),
+            window_app: "iPhone Mirroring".into(),
+        }
+    }
+
+    /// The empty rule file a new profile starts from.
+    pub fn starter_rules(&self) -> String {
+        serde_json::json!({"name": self.title, "referenceSize": [390, 690], "screens": [], "rules": []})
+            .to_string()
+    }
+}
+
+/// A file-name-safe key for a new profile called `title`, unlike any in `taken`.
+pub fn profile_key(title: &str, taken: &[&str]) -> String {
+    let mut slug = String::new();
+    for c in title.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug: String = slug.trim_end_matches('-').chars().take(40).collect();
+    let base = if slug.is_empty() {
+        "profile".to_string()
+    } else {
+        slug
+    };
+    let mut key = base.clone();
+    let mut n = 2;
+    while taken.contains(&key.as_str()) {
+        key = format!("{base}-{n}");
+        n += 1;
+    }
+    key
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotMeta {
+    pub id: String,
+    pub name: String,
+    /// Window size in points; the PNG may be larger on Retina screens.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl RuleStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// `$UNIBOT_DATA_DIR`, else `~/Library/Application Support/Unibot`.
+    pub fn default_location() -> Result<Self> {
+        if let Some(dir) = std::env::var_os("UNIBOT_DATA_DIR") {
+            return Ok(Self::new(dir));
+        }
+        let home = std::env::var_os("HOME").context("HOME is not set")?;
+        Ok(Self::new(
+            Path::new(&home).join("Library/Application Support/Unibot"),
+        ))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn profiles_path(&self) -> PathBuf {
+        self.root.join("profiles.json")
+    }
+
+    /// The user's profiles. Before any are saved, every existing rule file
+    /// gets a profile so its rules stay in the panel; with none, a fresh
+    /// install starts with one empty "My game".
+    pub fn custom_profiles(&self) -> Result<Vec<CustomProfile>> {
+        match fs::read(self.profiles_path()) {
+            Ok(bytes) => {
+                let list: Vec<CustomProfile> =
+                    serde_json::from_slice(&bytes).context("profiles.json is not valid")?;
+                for profile in &list {
+                    check_name(&profile.key)?;
+                }
+                Ok(list)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let found = self.profiles_from_rule_files();
+                Ok(if found.is_empty() {
+                    vec![CustomProfile::starter()]
+                } else {
+                    found
+                })
+            }
+            Err(error) => Err(error).context("Cannot read profiles.json"),
+        }
+    }
+
+    /// A profile for each `rules/<key>.json`, titled by the rule file's name.
+    fn profiles_from_rule_files(&self) -> Vec<CustomProfile> {
+        let Ok(entries) = fs::read_dir(self.root.join("rules")) else {
+            return Vec::new();
+        };
+        let mut keys: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let key = name.strip_suffix(".json")?.to_string();
+                check_name(&key).is_ok().then_some(key)
+            })
+            .collect();
+        keys.sort();
+        keys.into_iter()
+            .map(|key| {
+                let title = self
+                    .load_text(&key)
+                    .ok()
+                    .flatten()
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                    .and_then(|json| json.get("name")?.as_str().map(str::to_string))
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| key.clone());
+                CustomProfile {
+                    key,
+                    title,
+                    window_app: CustomProfile::starter().window_app,
+                }
+            })
+            .collect()
+    }
+
+    pub fn save_custom_profiles(&self, list: &[CustomProfile]) -> Result<()> {
+        for profile in list {
+            check_name(&profile.key)?;
+        }
+        write_atomic(&self.profiles_path(), &serde_json::to_vec_pretty(list)?)
+    }
+
+    /// Remove a profile's rule file and snapshots.
+    pub fn delete_profile_files(&self, key: &str) -> Result<()> {
+        let rules = self.rule_path(key)?;
+        if rules.exists() {
+            fs::remove_file(rules)?;
+        }
+        let snaps = self.snapshot_dir(key)?;
+        if snaps.exists() {
+            fs::remove_dir_all(snaps)?;
+        }
+        Ok(())
+    }
+
+    fn rule_path(&self, key: &str) -> Result<PathBuf> {
+        check_name(key)?;
+        Ok(self.root.join("rules").join(format!("{key}.json")))
+    }
+
+    fn snapshot_dir(&self, key: &str) -> Result<PathBuf> {
+        check_name(key)?;
+        Ok(self.root.join("snapshots").join(key))
+    }
+
+    /// The saved rule file text, if the user has edited this profile.
+    pub fn load_text(&self, key: &str) -> Result<Option<String>> {
+        let path = self.rule_path(key)?;
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("Cannot read {}", path.display())),
+        }
+    }
+
+    /// When the saved rule file last changed, so a running bot can reload it.
+    pub fn modified(&self, key: &str) -> Option<std::time::SystemTime> {
+        fs::metadata(self.rule_path(key).ok()?)
+            .ok()?
+            .modified()
+            .ok()
+    }
+
+    /// Save the editor's profile. Unfinished rules are kept in the file but
+    /// reported, because the bot will skip them.
+    pub fn save_text(&self, key: &str, json: &str) -> Result<Vec<String>> {
+        let profile: RuleProfile =
+            serde_json::from_str(json).context("The rule file is not valid JSON")?;
+        let (_, skipped) = profile.runnable()?;
+        write_atomic(&self.rule_path(key)?, profile.to_json()?.as_bytes())?;
+        Ok(skipped)
+    }
+
+    /// The saved profile, or `bundled` when the user has not edited it yet.
+    pub fn profile(&self, key: &str, bundled: &str) -> Result<RuleProfile> {
+        let text = self.load_text(key)?;
+        let profile: RuleProfile = serde_json::from_str(text.as_deref().unwrap_or(bundled))
+            .with_context(|| format!("The saved {key} rule file is not valid"))?;
+        Ok(profile)
+    }
+
+    pub fn save_snapshot(
+        &self,
+        key: &str,
+        image: &RgbaImage,
+        width: u32,
+        height: u32,
+        id: &str,
+        name: &str,
+    ) -> Result<SnapshotMeta> {
+        check_name(id)?;
+        ensure!(width > 0 && height > 0, "The game window has no size");
+        let dir = self.snapshot_dir(key)?;
+        fs::create_dir_all(&dir)?;
+        image
+            .save_with_format(dir.join(format!("{id}.png")), image::ImageFormat::Png)
+            .context("Cannot save the snapshot")?;
+        let meta = SnapshotMeta {
+            id: id.into(),
+            name: name.into(),
+            width,
+            height,
+        };
+        write_atomic(
+            &dir.join(format!("{id}.json")),
+            &serde_json::to_vec_pretty(&meta)?,
+        )?;
+        Ok(meta)
+    }
+
+    /// Captured snapshots, oldest first, with the path of each PNG.
+    pub fn snapshots(&self, key: &str) -> Result<Vec<(SnapshotMeta, PathBuf)>> {
+        let dir = self.snapshot_dir(key)?;
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Ok(Vec::new());
+        };
+        let mut list = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let png = path.with_extension("png");
+            let Ok(meta) = fs::read(&path)
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| Ok(serde_json::from_slice::<SnapshotMeta>(&bytes)?))
+            else {
+                continue;
+            };
+            if png.exists() {
+                list.push((meta, png));
+            }
+        }
+        list.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+        Ok(list)
+    }
+
+    pub fn delete_snapshot(&self, key: &str, id: &str) -> Result<()> {
+        check_name(id)?;
+        let dir = self.snapshot_dir(key)?;
+        for ext in ["png", "json"] {
+            let path = dir.join(format!("{id}.{ext}"));
+            if path.exists() {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Profile keys and snapshot ids become file names: allow only a safe set.
+fn check_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+        "invalid name `{name}`"
+    );
+    Ok(())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().context("no parent directory")?;
+    fs::create_dir_all(dir)?;
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes).with_context(|| format!("Cannot write {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("Cannot write {}", path.display()))?;
+    Ok(())
+}

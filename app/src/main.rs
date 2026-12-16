@@ -1,0 +1,102 @@
+mod cli;
+mod control;
+mod custom;
+mod gui;
+mod report;
+mod watch;
+mod window;
+
+use anyhow::Result;
+use clap::Parser;
+use cli::{Cli, Command};
+use report::{print_json, save_image};
+use serde_json::json;
+use unibot_platform_macos::{Desktop, accessibility_allowed, screen_recording_allowed};
+
+fn main() -> Result<()> {
+    match Cli::parse().command.unwrap_or(Command::Gui {
+        profile: None,
+        preview: false,
+    }) {
+        Command::Gui { profile, preview } => gui::run(profile, preview)?,
+        Command::Doctor => print_json(&json!({
+            "platform": std::env::consts::OS,
+            "screen_recording": screen_recording_allowed(),
+            "accessibility": accessibility_allowed(),
+            "preview_needs": "Screen Recording",
+            "live_needs": "Screen Recording + Accessibility; iPhone Mirroring is clicked without focus or pointer movement",
+        }))?,
+        Command::Windows => print_json(&Desktop::windows()?)?,
+        Command::Capture { window, output } => {
+            let id = watch::select_window(window)?;
+            let capture = Desktop::capture(id)?;
+            save_image(&capture.image, &output)?;
+            print_json(
+                &json!({"window": capture.window, "image": output, "width": capture.image.width(), "height": capture.image.height()}),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn panel_can_open_with_a_profile_preselected_or_restore_the_last_one() {
+        for flag in ["--profile", "--game"] {
+            let Some(Command::Gui { profile, .. }) =
+                Cli::try_parse_from(["unibot", "gui", flag, "my-game"])
+                    .unwrap()
+                    .command
+            else {
+                panic!("expected gui");
+            };
+            assert_eq!(profile.as_deref(), Some("my-game"));
+        }
+        let Some(Command::Gui { profile, .. }) =
+            Cli::try_parse_from(["unibot", "gui"]).unwrap().command
+        else {
+            panic!("expected gui");
+        };
+        assert_eq!(profile, None);
+    }
+
+    #[test]
+    fn unknown_profile_keys_are_not_found() {
+        assert_eq!(cli::PanelGame::from_key("unknown"), None);
+        assert_eq!(cli::PanelGame::from_key(""), None);
+    }
+
+    #[test]
+    fn no_arguments_open_the_panel_and_preview_panel_is_explicit() {
+        assert!(Cli::try_parse_from(["unibot"]).unwrap().command.is_none());
+        let Some(Command::Gui { preview, .. }) =
+            Cli::try_parse_from(["unibot", "gui", "--preview"])
+                .unwrap()
+                .command
+        else {
+            panic!("expected gui");
+        };
+        assert!(preview);
+    }
+
+    #[test]
+    fn panel_profile_runs_continuously_in_background_every_50ms() {
+        for preview in [false, true] {
+            let args = cli::WatchArgs::for_panel(preview);
+            assert_eq!(args.live, !preview);
+            assert!(args.background && args.forever);
+            assert_eq!(args.interval_ms, 50);
+        }
+    }
+
+    #[test]
+    fn removed_game_commands_are_refused() {
+        for command in ["watch", "inspect"] {
+            assert!(Cli::try_parse_from(["unibot", command]).is_err());
+        }
+    }
+}

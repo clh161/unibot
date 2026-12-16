@@ -1,0 +1,312 @@
+use image::{Rgba, RgbaImage};
+use std::path::PathBuf;
+use unibot_rules::{RuleProfile, RuleStore};
+
+const SAMPLE: &str = include_str!("../../../profiles/sample-idle-game.json");
+
+fn temp_store(name: &str) -> (RuleStore, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("unibot-store-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    (RuleStore::new(&dir), dir)
+}
+
+#[test]
+fn saved_rules_replace_the_bundled_file() {
+    let (store, dir) = temp_store("rules");
+    let empty = r#"{"name":"Empty","screens":[],"rules":[]}"#;
+    assert!(store.load_text("sample-game").unwrap().is_none());
+    assert_eq!(store.profile("sample-game", empty).unwrap().name, "Empty");
+
+    let skipped = store.save_text("sample-game", SAMPLE).unwrap();
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let saved = store.profile("sample-game", empty).unwrap();
+    assert_eq!(saved, RuleProfile::from_json(SAMPLE).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unfinished_rules_are_saved_but_skipped_when_running() {
+    let (store, dir) = temp_store("unfinished");
+    let mut profile: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+    profile["rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "rule-new", "name": "New rule", "enabled": true, "screen": null,
+            "when": {"all": []}, "do": {"click": {"target": {"fixed": {"x": 0.5, "y": 0.5}}}},
+            "then": "nothing", "cooldownMs": 0
+        }));
+    profile["screens"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "screen-new", "name": "New screen", "check": {"all": []}
+        }));
+    let json = profile.to_string();
+    let skipped = store.save_text("sample-game", &json).unwrap();
+    assert_eq!(skipped, vec!["New rule: no checks yet".to_string()]);
+
+    let saved = store.profile("sample-game", "{}").unwrap();
+    assert_eq!(
+        saved.rules.len(),
+        RuleProfile::from_json(SAMPLE).unwrap().rules.len() + 1
+    );
+    let (runnable, _) = saved.runnable().unwrap();
+    assert!(runnable.rules.iter().all(|rule| rule.id != "rule-new"));
+    assert!(
+        runnable
+            .screens
+            .iter()
+            .all(|screen| screen.id != "screen-new")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn snapshots_round_trip_and_reject_unsafe_names() {
+    let (store, dir) = temp_store("snapshots");
+    let image = RgbaImage::from_pixel(4, 8, Rgba([1, 2, 3, 255]));
+    store
+        .save_snapshot("sample-game", &image, 2, 4, "snap-2", "Second")
+        .unwrap();
+    store
+        .save_snapshot("sample-game", &image, 2, 4, "snap-1", "First")
+        .unwrap();
+    let list = store.snapshots("sample-game").unwrap();
+    assert_eq!(
+        list.iter()
+            .map(|(m, _)| m.name.as_str())
+            .collect::<Vec<_>>(),
+        ["First", "Second"]
+    );
+    assert_eq!((list[0].0.width, list[0].0.height), (2, 4));
+    assert_eq!(image::open(&list[0].1).unwrap().to_rgba8(), image);
+
+    store.delete_snapshot("sample-game", "snap-1").unwrap();
+    assert_eq!(store.snapshots("sample-game").unwrap().len(), 1);
+
+    assert!(store.load_text("../etc").is_err());
+    assert!(
+        store
+            .save_snapshot("sample-game", &image, 2, 4, "../x", "x")
+            .is_err()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn custom_profiles_start_with_an_empty_starter_and_round_trip() {
+    use unibot_rules::{CustomProfile, profile_key};
+    let (store, dir) = temp_store("profiles");
+    assert_eq!(
+        store.custom_profiles().unwrap(),
+        vec![CustomProfile::starter()]
+    );
+
+    let mine = CustomProfile {
+        key: "my-game".into(),
+        title: "My Game".into(),
+        window_app: "Safari".into(),
+    };
+    store
+        .save_custom_profiles(std::slice::from_ref(&mine))
+        .unwrap();
+    assert_eq!(store.custom_profiles().unwrap(), vec![mine]);
+    store.save_custom_profiles(&[]).unwrap();
+    assert!(
+        store.custom_profiles().unwrap().is_empty(),
+        "an emptied list stays empty"
+    );
+
+    store.save_text("my-game", SAMPLE).unwrap();
+    let image = RgbaImage::from_pixel(2, 2, Rgba([0, 0, 0, 255]));
+    store
+        .save_snapshot("my-game", &image, 2, 2, "snap-1", "x")
+        .unwrap();
+    store.delete_profile_files("my-game").unwrap();
+    assert!(store.load_text("my-game").unwrap().is_none());
+    assert!(store.snapshots("my-game").unwrap().is_empty());
+
+    assert_eq!(profile_key("Cookie Clicker!", &[]), "cookie-clicker");
+    assert_eq!(
+        profile_key("  Tower  Defense 2 ", &["tower-defense-2"]),
+        "tower-defense-2-2"
+    );
+    assert_eq!(profile_key("!!!", &[]), "profile");
+    let bad = CustomProfile {
+        key: "../x".into(),
+        title: "x".into(),
+        window_app: "x".into(),
+    };
+    assert!(store.save_custom_profiles(&[bad]).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn profile_keys_are_file_safe_for_any_title() {
+    use unibot_rules::profile_key;
+    let (store, dir) = temp_store("keys");
+    assert_eq!(profile_key("Ünïcode Gäme", &[]), "n-code-g-me");
+    assert_eq!(profile_key("", &[]), "profile");
+    assert_eq!(
+        profile_key("Sample Game", &["sample-game", "sample-game-2"]),
+        "sample-game-3"
+    );
+    assert_eq!(profile_key(&"a".repeat(100), &[]).len(), 40);
+    for title in ["../../etc", "A/B\\C", "  ", "Ω", "x.json"] {
+        let key = profile_key(title, &[]);
+        assert!(store.load_text(&key).is_ok(), "{title:?} -> {key:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn profiles_file_is_camel_case_and_bad_files_are_refused() {
+    use unibot_rules::CustomProfile;
+    let (store, dir) = temp_store("profiles-file");
+    let path = dir.join("profiles.json");
+    store
+        .save_custom_profiles(&[CustomProfile::starter()])
+        .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains(r#""windowApp": "iPhone Mirroring""#),
+        "{text}"
+    );
+
+    // A hand-edited file with an unsafe key, or that is not JSON, is refused.
+    std::fs::write(&path, r#"[{"key":"../x","title":"x","windowApp":"y"}]"#).unwrap();
+    assert!(store.custom_profiles().is_err());
+    std::fs::write(&path, "not json").unwrap();
+    let error = store.custom_profiles().unwrap_err().to_string();
+    assert!(error.contains("profiles.json is not valid"), "{error}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_new_profile_starts_from_an_empty_rule_file() {
+    use unibot_rules::CustomProfile;
+    let (store, dir) = temp_store("starter");
+    let profile = CustomProfile {
+        key: "new-game".into(),
+        title: "New game".into(),
+        window_app: "Safari".into(),
+    };
+    assert!(store.modified("new-game").is_none());
+    let skipped = store
+        .save_text(&profile.key, &profile.starter_rules())
+        .unwrap();
+    assert!(skipped.is_empty());
+    assert!(store.modified("new-game").is_some());
+    let saved = store.profile("new-game", "{}").unwrap();
+    assert_eq!(saved.name, "New game");
+    assert!(saved.rules.is_empty() && saved.screens.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn invalid_json_keeps_the_saved_rules() {
+    let (store, dir) = temp_store("invalid");
+    store.save_text("game", SAMPLE).unwrap();
+    let error = store.save_text("game", "{").unwrap_err().to_string();
+    assert!(error.contains("not valid JSON"), "{error}");
+    assert_eq!(
+        store.profile("game", "{}").unwrap(),
+        RuleProfile::from_json(SAMPLE).unwrap()
+    );
+    assert!(!dir.join("rules/game.tmp").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn snapshots_are_kept_per_profile_and_need_their_png() {
+    let (store, dir) = temp_store("snapshot-edges");
+    let image = RgbaImage::from_pixel(2, 2, Rgba([9, 9, 9, 255]));
+    for key in ["game", "other"] {
+        store
+            .save_snapshot(key, &image, 1, 1, "snap-1", "S")
+            .unwrap();
+    }
+    store
+        .save_snapshot("game", &image, 1, 1, "snap-2", "T")
+        .unwrap();
+    assert_eq!(store.snapshots("game").unwrap().len(), 2);
+    assert_eq!(store.snapshots("other").unwrap().len(), 1);
+
+    // A capture whose PNG is gone is not listed.
+    std::fs::remove_file(dir.join("snapshots/game/snap-1.png")).unwrap();
+    assert_eq!(store.snapshots("game").unwrap().len(), 1);
+
+    // Deleting twice is fine; a window with no size is refused.
+    store.delete_snapshot("game", "snap-2").unwrap();
+    store.delete_snapshot("game", "snap-2").unwrap();
+    assert!(
+        store
+            .save_snapshot("game", &image, 0, 1, "snap-3", "x")
+            .is_err()
+    );
+    assert!(store.delete_snapshot("game", "../x").is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn deleting_a_profile_leaves_other_profiles_alone() {
+    let (store, dir) = temp_store("delete-one");
+    let image = RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 255]));
+    for key in ["gone", "kept"] {
+        store.save_text(key, SAMPLE).unwrap();
+        store
+            .save_snapshot(key, &image, 1, 1, "snap-1", "S")
+            .unwrap();
+    }
+    store.delete_profile_files("gone").unwrap();
+    assert!(!dir.join("snapshots/gone").exists());
+    assert!(store.load_text("kept").unwrap().is_some());
+    assert_eq!(store.snapshots("kept").unwrap().len(), 1);
+    // Again, or for a profile that never saved anything, is fine.
+    store.delete_profile_files("gone").unwrap();
+    store.delete_profile_files("never").unwrap();
+    assert!(store.delete_profile_files("../kept").is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn data_dir_can_be_moved_with_an_env_var() {
+    // The only test in this binary that reads UNIBOT_DATA_DIR.
+    let dir = std::env::temp_dir().join("unibot-data-dir-override");
+    unsafe { std::env::set_var("UNIBOT_DATA_DIR", &dir) };
+    assert_eq!(RuleStore::default_location().unwrap().root(), dir);
+    unsafe { std::env::remove_var("UNIBOT_DATA_DIR") };
+    if let Some(home) = std::env::var_os("HOME") {
+        assert_eq!(
+            RuleStore::default_location().unwrap().root(),
+            std::path::Path::new(&home).join("Library/Application Support/Unibot")
+        );
+    }
+}
+
+#[test]
+fn existing_rule_files_become_profiles_before_profiles_json_is_saved() {
+    use unibot_rules::CustomProfile;
+    let (store, dir) = temp_store("from-rules");
+    store.save_text("tower-game", SAMPLE).unwrap();
+    store
+        .save_text("blank", r#"{"name":"","screens":[],"rules":[]}"#)
+        .unwrap();
+    assert_eq!(
+        store.custom_profiles().unwrap(),
+        vec![
+            CustomProfile {
+                key: "blank".into(),
+                title: "blank".into(),
+                window_app: "iPhone Mirroring".into(),
+            },
+            CustomProfile {
+                key: "tower-game".into(),
+                title: "Sample idle game".into(),
+                window_app: "iPhone Mirroring".into(),
+            },
+        ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

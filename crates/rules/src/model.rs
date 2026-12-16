@@ -1,0 +1,274 @@
+//! The rule file format. A profile is plain JSON so it can be built in the
+//! panel, backed up and diffed. Every coordinate is a fraction (0–1) of the
+//! game window, so rules survive window resizes.
+use anyhow::{Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use unibot_core::{Point, Rect};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleProfile {
+    pub name: String,
+    /// The window size, in points, the rules were drawn on. Only used to show
+    /// familiar X/Y values in the editor; matching uses fractions.
+    #[serde(default)]
+    pub reference_size: Option<[u32; 2]>,
+    #[serde(default)]
+    pub screens: Vec<Screen>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+}
+
+/// A named page or popup, such as a game's city screen, reusable by many rules.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Screen {
+    pub id: String,
+    pub name: String,
+    pub check: Check,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Check {
+    /// One pixel must be within `tolerance` of `rgb` on every channel.
+    Pixel {
+        point: Point,
+        rgb: [u8; 3],
+        #[serde(default = "default_tolerance")]
+        tolerance: u8,
+    },
+    /// Somewhere in `rect`, at least `min_pixels` pixels match. The centre of
+    /// the matching pixels becomes the rule's "found" point.
+    #[serde(rename_all = "camelCase")]
+    Region {
+        rect: Rect,
+        rgb: [u8; 3],
+        #[serde(default = "default_tolerance")]
+        tolerance: u8,
+        #[serde(default = "default_min_pixels")]
+        min_pixels: u32,
+    },
+    /// Another named screen must be showing.
+    Screen {
+        id: String,
+    },
+    All(Vec<Check>),
+    Any(Vec<Check>),
+    Not(Box<Check>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Only consider this rule while this screen is showing.
+    #[serde(default)]
+    pub screen: Option<String>,
+    pub when: Check,
+    #[serde(rename = "do")]
+    pub action: RuleAction,
+    #[serde(default)]
+    pub then: After,
+    #[serde(default)]
+    pub cooldown_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleAction {
+    Click { target: Target },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Target {
+    /// Always click this point.
+    Fixed(Point),
+    /// Click where a region check found its colour, moved by `offset`.
+    Found {
+        #[serde(default = "origin")]
+        offset: Point,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum After {
+    /// Go straight back to watching.
+    #[default]
+    Nothing,
+    /// Pause all rules for a fixed time after the click.
+    Wait { ms: u64 },
+    /// Pause all rules until `check` passes or `timeout_ms` runs out.
+    #[serde(rename_all = "camelCase")]
+    WaitUntil { check: Check, timeout_ms: u64 },
+}
+
+fn default_tolerance() -> u8 {
+    12
+}
+fn default_min_pixels() -> u32 {
+    1
+}
+fn yes() -> bool {
+    true
+}
+fn origin() -> Point {
+    Point::new(0.0, 0.0)
+}
+
+impl RuleProfile {
+    pub fn from_json(json: &str) -> Result<Self> {
+        let profile: Self = serde_json::from_str(json)?;
+        profile.validate()?;
+        Ok(profile)
+    }
+
+    pub fn to_json(&self) -> Result<String> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
+    /// The part of this profile the engine can run while the user is still
+    /// editing: screens and rules with no checks yet, and rules that fail
+    /// validation on their own, are left out. Returns why each rule was skipped.
+    pub fn runnable(&self) -> Result<(Self, Vec<String>)> {
+        let mut base = Self {
+            rules: Vec::new(),
+            ..self.clone()
+        };
+        base.screens.retain(|screen| !is_empty_group(&screen.check));
+        base.validate()?;
+        let mut skipped = Vec::new();
+        let mut rules = Vec::new();
+        for rule in &self.rules {
+            let alone = Self {
+                rules: vec![rule.clone()],
+                ..base.clone()
+            };
+            if is_empty_group(&rule.when) {
+                skipped.push(format!("{}: no checks yet", rule.name));
+            } else if let Err(error) = alone.validate() {
+                skipped.push(format!("{}: {error}", rule.name));
+            } else if rules.iter().any(|r: &Rule| r.id == rule.id) {
+                skipped.push(format!(
+                    "{}: rule id `{}` is used twice",
+                    rule.name, rule.id
+                ));
+            } else {
+                rules.push(rule.clone());
+            }
+        }
+        base.rules = rules;
+        base.validate()?;
+        Ok((base, skipped))
+    }
+
+    /// Reject files the engine could not run safely: duplicate ids, unknown
+    /// screens, screens that refer to themselves, and points outside the window.
+    pub fn validate(&self) -> Result<()> {
+        let mut screens = HashMap::new();
+        for screen in &self.screens {
+            ensure!(
+                screens.insert(screen.id.as_str(), &screen.check).is_none(),
+                "screen id `{}` is used twice",
+                screen.id
+            );
+        }
+        for screen in &self.screens {
+            validate_check(&screen.check, &screens)?;
+            let mut path = vec![screen.id.as_str()];
+            no_cycle(&screen.check, &screens, &mut path)?;
+        }
+        let mut ids = HashSet::new();
+        for rule in &self.rules {
+            ensure!(
+                ids.insert(rule.id.as_str()),
+                "rule id `{}` is used twice",
+                rule.id
+            );
+            if let Some(id) = &rule.screen {
+                ensure!(
+                    screens.contains_key(id.as_str()),
+                    "rule `{}` uses unknown screen `{id}`",
+                    rule.id
+                );
+            }
+            validate_check(&rule.when, &screens)?;
+            match &rule.action {
+                RuleAction::Click {
+                    target: Target::Fixed(point),
+                } => point.validate()?,
+                RuleAction::Click {
+                    target: Target::Found { .. },
+                } => ensure!(
+                    has_region(&rule.when),
+                    "rule `{}` clicks the found point but has no region check",
+                    rule.id
+                ),
+            }
+            if let After::WaitUntil { check, .. } = &rule.then {
+                validate_check(check, &screens)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_check(check: &Check, screens: &HashMap<&str, &Check>) -> Result<()> {
+    match check {
+        Check::Pixel { point, .. } => point.validate(),
+        Check::Region { rect, .. } => rect.validate(),
+        Check::Screen { id } => {
+            ensure!(screens.contains_key(id.as_str()), "unknown screen `{id}`");
+            Ok(())
+        }
+        Check::All(checks) | Check::Any(checks) => {
+            ensure!(
+                !checks.is_empty(),
+                "an all/any group needs at least one check"
+            );
+            checks.iter().try_for_each(|c| validate_check(c, screens))
+        }
+        Check::Not(inner) => validate_check(inner, screens),
+    }
+}
+
+fn no_cycle<'a>(
+    check: &'a Check,
+    screens: &HashMap<&'a str, &'a Check>,
+    path: &mut Vec<&'a str>,
+) -> Result<()> {
+    match check {
+        Check::Screen { id } => {
+            if path.contains(&id.as_str()) {
+                bail!("screen `{}` refers back to itself", path[0]);
+            }
+            path.push(id);
+            no_cycle(screens[id.as_str()], screens, path)?;
+            path.pop();
+            Ok(())
+        }
+        Check::All(checks) | Check::Any(checks) => {
+            checks.iter().try_for_each(|c| no_cycle(c, screens, path))
+        }
+        Check::Not(inner) => no_cycle(inner, screens, path),
+        Check::Pixel { .. } | Check::Region { .. } => Ok(()),
+    }
+}
+
+fn is_empty_group(check: &Check) -> bool {
+    matches!(check, Check::All(checks) | Check::Any(checks) if checks.is_empty())
+}
+
+fn has_region(check: &Check) -> bool {
+    match check {
+        Check::Region { .. } => true,
+        Check::All(checks) | Check::Any(checks) => checks.iter().any(has_region),
+        Check::Pixel { .. } | Check::Screen { .. } | Check::Not(_) => false,
+    }
+}

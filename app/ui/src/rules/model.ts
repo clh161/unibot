@@ -1,0 +1,273 @@
+// The rule file format, mirrored from crates/rules (Rust). Coordinates are
+// fractions (0–1) of the game window; the editor shows window points.
+
+export type RGB = [number, number, number];
+export interface Pt { x: number; y: number }
+export interface Rect { x: number; y: number; width: number; height: number }
+
+export type PixelCheck = { pixel: { point: Pt; rgb: RGB; tolerance: number } };
+export type RegionCheck = { region: { rect: Rect; rgb: RGB; tolerance: number; minPixels: number } };
+export type ScreenCheck = { screen: { id: string } };
+export type Check =
+  | PixelCheck
+  | RegionCheck
+  | ScreenCheck
+  | { all: Check[] }
+  | { any: Check[] }
+  | { not: Check };
+
+export type Target = { fixed: Pt } | { found: { offset: Pt } };
+export type After = "nothing" | { wait: { ms: number } } | { waitUntil: { check: Check; timeoutMs: number } };
+
+export interface Rule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  screen: string | null;
+  when: Check;
+  do: { click: { target: Target } };
+  then: After;
+  cooldownMs: number;
+}
+
+export interface Screen { id: string; name: string; check: Check }
+
+export interface RuleProfile {
+  name: string;
+  referenceSize: [number, number];
+  screens: Screen[];
+  rules: Rule[];
+}
+
+/** What a profile's Rules tab starts from (and Reset restores): an empty rule file. */
+export const starterProfile = (p: { title: string }): RuleProfile => ({
+  name: p.title,
+  referenceSize: [390, 690],
+  screens: [],
+  rules: [],
+});
+
+/* ---------- frames ---------- */
+
+export interface Frame { width: number; height: number; data: Uint8ClampedArray }
+
+export function colorAt(frame: Frame, pt: Pt): RGB | null {
+  if (!(pt.x >= 0 && pt.x < 1 && pt.y >= 0 && pt.y < 1)) return null;
+  const x = Math.floor(pt.x * frame.width);
+  const y = Math.floor(pt.y * frame.height);
+  const i = (y * frame.width + x) * 4;
+  return [frame.data[i], frame.data[i + 1], frame.data[i + 2]];
+}
+
+/** Largest per-channel difference, the same measure as the Rust engine. */
+export const colorDiff = (a: RGB, b: RGB) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+
+export const hex = (rgb: RGB) =>
+  "#" + rgb.map((v) => v.toString(16).padStart(2, "0").toUpperCase()).join("");
+
+/* ---------- evaluation (mirrors crates/rules/src/eval.rs) ---------- */
+
+export interface Outcome {
+  passed: boolean;
+  found?: Pt;
+  actual?: RGB;
+  diff?: number;
+  count?: number;
+}
+
+export function evaluate(frame: Frame, check: Check, profile: RuleProfile, depth = 0): Outcome {
+  if (depth > 16) return { passed: false };
+  if ("pixel" in check) {
+    const { point, rgb, tolerance } = check.pixel;
+    const actual = colorAt(frame, point);
+    if (!actual) return { passed: false };
+    const diff = colorDiff(actual, rgb);
+    return { passed: diff <= tolerance, actual, diff };
+  }
+  if ("region" in check) {
+    const { rect, rgb, tolerance, minPixels } = check.region;
+    const left = Math.floor(rect.x * frame.width);
+    const top = Math.floor(rect.y * frame.height);
+    const right = Math.min(frame.width, Math.ceil((rect.x + rect.width) * frame.width));
+    const bottom = Math.min(frame.height, Math.ceil((rect.y + rect.height) * frame.height));
+    let count = 0, sx = 0, sy = 0;
+    for (let y = top; y < bottom; y++) {
+      for (let x = left; x < right; x++) {
+        const i = (y * frame.width + x) * 4;
+        const d = Math.max(
+          Math.abs(frame.data[i] - rgb[0]),
+          Math.abs(frame.data[i + 1] - rgb[1]),
+          Math.abs(frame.data[i + 2] - rgb[2]),
+        );
+        if (d <= tolerance) { count++; sx += x; sy += y; }
+      }
+    }
+    if (count === 0 || count < Math.max(1, minPixels)) return { passed: false, count };
+    return {
+      passed: true,
+      count,
+      found: { x: (sx / count + 0.5) / frame.width, y: (sy / count + 0.5) / frame.height },
+    };
+  }
+  if ("screen" in check) {
+    const screen = profile.screens.find((s) => s.id === check.screen.id);
+    return { passed: !!screen && evaluate(frame, screen.check, profile, depth + 1).passed };
+  }
+  if ("all" in check) {
+    let found: Pt | undefined;
+    for (const c of check.all) {
+      const o = evaluate(frame, c, profile, depth + 1);
+      if (!o.passed) return { passed: false };
+      found ??= o.found;
+    }
+    return { passed: true, found };
+  }
+  if ("any" in check) {
+    for (const c of check.any) {
+      const o = evaluate(frame, c, profile, depth + 1);
+      if (o.passed) return o;
+    }
+    return { passed: false };
+  }
+  return { passed: !evaluate(frame, check.not, profile, depth + 1).passed };
+}
+
+export interface RuleResult {
+  /** Why the rule does or does not fire on this frame. */
+  status: "disabled" | "off-screen" | "no-match" | "no-target" | "match";
+  target?: Pt;
+  found?: Pt;
+}
+
+export function evaluateRule(frame: Frame, rule: Rule, profile: RuleProfile): RuleResult {
+  if (!rule.enabled) return { status: "disabled" };
+  if (rule.screen && !evaluate(frame, { screen: { id: rule.screen } }, profile).passed) {
+    return { status: "off-screen" };
+  }
+  if (checkItems(rule.when).length === 0) return { status: "no-match" };
+  const outcome = evaluate(frame, rule.when, profile);
+  if (!outcome.passed) return { status: "no-match" };
+  const t = rule.do.click.target;
+  const target =
+    "fixed" in t
+      ? t.fixed
+      : outcome.found && { x: outcome.found.x + t.found.offset.x, y: outcome.found.y + t.found.offset.y };
+  if (!target || !(target.x >= 0 && target.x < 1 && target.y >= 0 && target.y < 1)) {
+    return { status: "no-target", found: outcome.found };
+  }
+  return { status: "match", target, found: outcome.found };
+}
+
+/** Colour differences at or below this look like the same colour drifting between frames. */
+const NEAR = 40;
+
+/** Why one check fails on this frame, in plain words, or null if it passes. */
+export function explainCheck(frame: Frame, check: Check, profile: RuleProfile): string | null {
+  const outcome = evaluate(frame, check, profile);
+  if (outcome.passed) return null;
+  const inverted = "not" in check;
+  const base = inverted ? check.not : check;
+  const inner = inverted ? evaluate(frame, base, profile) : outcome;
+  if ("pixel" in base) {
+    const tol = base.pixel.tolerance;
+    if (inverted) return `colour is present (off by ${inner.diff}, within ±${tol}), but this check wants it absent`;
+    if (!inner.actual) return "the point is outside the window";
+    const d = inner.diff ?? 0;
+    return d <= NEAR
+      ? `colour is off by ${d}, tolerance is only ±${tol}`
+      : `a different colour is here (off by ${d}, tolerance ±${tol})`;
+  }
+  if ("region" in base) {
+    const { tolerance, minPixels } = base.region;
+    if (inverted) return `the colour is present (${inner.count ?? 0} px)`;
+    return `found ${inner.count ?? 0} px within ±${tolerance}, needs ${minPixels}`;
+  }
+  if ("screen" in base) {
+    const name = profile.screens.find((s) => s.id === base.screen.id)?.name ?? base.screen.id;
+    return inverted ? `screen "${name}" is showing` : `screen "${name}" is not showing`;
+  }
+  return "group check does not match";
+}
+
+/** A one-click fix for a pixel check that is only slightly off: the tolerance it needs. */
+export function toleranceFix(frame: Frame, check: Check): number | null {
+  if ("not" in check || !("pixel" in check)) return null;
+  const actual = colorAt(frame, check.pixel.point);
+  if (!actual) return null;
+  const d = colorDiff(actual, check.pixel.rgb);
+  return d > check.pixel.tolerance && d <= NEAR ? d : null;
+}
+
+/** Short reason a rule does not fire on this frame, naming the first failing check. */
+export function explainRule(frame: Frame, rule: Rule, profile: RuleProfile): string {
+  const res = evaluateRule(frame, rule, profile);
+  switch (res.status) {
+    case "match":
+      return "matches";
+    case "disabled":
+      return "rule is off";
+    case "off-screen": {
+      const name = profile.screens.find((s) => s.id === rule.screen)?.name ?? rule.screen;
+      return `screen "${name}" is not showing`;
+    }
+    case "no-target":
+      return "matched, but the click point is outside the window";
+    case "no-match": {
+      const items = checkItems(rule.when);
+      if (!items.length) return "no checks yet";
+      for (let i = 0; i < items.length; i++) {
+        const why = explainCheck(frame, items[i], profile);
+        if (why) return `check ${i + 1}: ${why}`;
+      }
+      return "checks do not match";
+    }
+  }
+}
+
+/** The rule the engine would click on this frame: the first match, top down. */
+export function enginePick(frame: Frame, profile: RuleProfile): string | null {
+  return profile.rules.find((r) => evaluateRule(frame, r, profile).status === "match")?.id ?? null;
+}
+
+/** One row of a rule's "Test on every snapshot" list. */
+export function ruleVerdict(frame: Frame, rule: Rule, profile: RuleProfile): { ok: boolean; text: string } {
+  const r = evaluateRule(frame, rule, profile);
+  const win = enginePick(frame, profile) === rule.id;
+  return {
+    ok: r.status === "match",
+    text: win ? "clicks" : r.status === "match" ? "matches, a rule above wins" : explainRule(frame, rule, profile),
+  };
+}
+
+/** One row of a screen's "Test on every snapshot" list. An empty screen never shows. */
+export function screenVerdict(frame: Frame, screen: Screen, profile: RuleProfile): { ok: boolean; text: string } {
+  const ok = checkItems(screen.check).length > 0 && evaluate(frame, screen.check, profile).passed;
+  return { ok, text: ok ? "showing" : "not showing" };
+}
+
+/* ---------- editing helpers ---------- */
+
+/** The editor shows a rule's `when` as a flat "all of" list. */
+export const checkItems = (check: Check): Check[] => ("all" in check ? check.all : [check]);
+
+export const uid = (prefix: string, taken: string[]) => {
+  for (let i = 1; ; i++) {
+    const id = `${prefix}-${i}`;
+    if (!taken.includes(id)) return id;
+  }
+};
+
+export const round4 = (v: number) => Math.round(v * 10000) / 10000;
+
+export function newRule(profile: RuleProfile): Rule {
+  return {
+    id: uid("rule", profile.rules.map((r) => r.id)),
+    name: "New rule",
+    enabled: true,
+    screen: null,
+    when: { all: [] },
+    do: { click: { target: { fixed: { x: 0.5, y: 0.5 } } } },
+    then: { wait: { ms: 1000 } },
+    cooldownMs: 0,
+  };
+}

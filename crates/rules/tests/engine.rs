@@ -1,0 +1,209 @@
+use image::{Rgba, RgbaImage};
+use std::time::Duration;
+use unibot_core::{Action, GameModule, Observation, Point};
+use unibot_rules::{RuleEngine, RuleProfile};
+
+const W: u32 = 100;
+const H: u32 = 200;
+const GREEN: [u8; 3] = [30, 240, 90];
+const GOLD: [u8; 3] = [255, 200, 23];
+
+fn frame() -> RgbaImage {
+    RgbaImage::from_pixel(W, H, Rgba([20, 20, 30, 255]))
+}
+
+fn paint(img: &mut RgbaImage, x0: u32, y0: u32, w: u32, h: u32, rgb: [u8; 3]) {
+    for y in y0..y0 + h {
+        for x in x0..x0 + w {
+            img.put_pixel(x, y, Rgba([rgb[0], rgb[1], rgb[2], 255]));
+        }
+    }
+}
+
+fn decide(engine: &mut RuleEngine, img: &RgbaImage, ms: u64) -> Option<Action> {
+    engine
+        .decide(&Observation {
+            frame: img,
+            text: &[],
+            elapsed: Duration::from_millis(ms),
+        })
+        .action
+}
+
+fn engine(json: &str) -> RuleEngine {
+    RuleEngine::new(RuleProfile::from_json(json).unwrap()).unwrap()
+}
+
+/// `if (gold at A) click B when it is green` as a rule.
+const POPUP: &str = r#"{
+  "name": "test",
+  "screens": [
+    { "id": "popup", "name": "Reward popup",
+      "check": { "pixel": { "point": { "x": 0.105, "y": 0.105 }, "rgb": [255, 200, 23] } } }
+  ],
+  "rules": [
+    { "id": "collect", "name": "Collect reward", "screen": "popup",
+      "when": { "pixel": { "point": { "x": 0.505, "y": 0.805 }, "rgb": [30, 240, 90], "tolerance": 10 } },
+      "do": { "click": { "target": { "fixed": { "x": 0.505, "y": 0.805 } } } },
+      "then": { "wait": { "ms": 1000 } } }
+  ]
+}"#;
+
+#[test]
+fn clicks_only_when_screen_and_button_match() {
+    let mut engine = engine(POPUP);
+    let mut img = frame();
+    paint(&mut img, 45, 155, 10, 10, GREEN);
+    assert_eq!(
+        decide(&mut engine, &img, 0),
+        None,
+        "button alone is not enough"
+    );
+
+    paint(&mut img, 5, 15, 10, 10, GOLD);
+    let action = decide(&mut engine, &img, 0).expect("popup + button");
+    assert_eq!(action.id, "collect");
+    assert_eq!(action.target, Point::new(0.505, 0.805));
+}
+
+#[test]
+fn tolerance_is_per_channel() {
+    let mut engine = engine(POPUP);
+    let mut img = frame();
+    paint(&mut img, 5, 15, 10, 10, GOLD);
+    paint(&mut img, 45, 155, 10, 10, [40, 230, 100]); // diff 10 on each channel
+    assert!(decide(&mut engine, &img, 0).is_some());
+    paint(&mut img, 45, 155, 10, 10, [41, 240, 90]); // red off by 11
+    assert!(decide(&mut engine, &img, 0).is_none());
+}
+
+#[test]
+fn wait_after_click_pauses_every_rule() {
+    let mut engine = engine(POPUP);
+    let mut img = frame();
+    paint(&mut img, 5, 15, 10, 10, GOLD);
+    paint(&mut img, 45, 155, 10, 10, GREEN);
+    let action = decide(&mut engine, &img, 0).unwrap();
+    engine.action_completed(&action, Duration::from_millis(100));
+    assert!(decide(&mut engine, &img, 600).is_none());
+    assert!(decide(&mut engine, &img, 1100).is_some());
+}
+
+#[test]
+fn region_search_clicks_where_colour_was_found() {
+    let mut engine = engine(
+        r#"{ "name": "market", "rules": [
+          { "id": "sale", "name": "Collect sale",
+            "when": { "region": { "rect": { "x": 0.0, "y": 0.5, "width": 1.0, "height": 0.5 },
+                                   "rgb": [30, 240, 90], "minPixels": 20 } },
+            "do": { "click": { "target": { "found": { "offset": { "x": 0.0, "y": 0.01 } } } } } }
+        ] }"#,
+    );
+    let mut img = frame();
+    paint(&mut img, 60, 140, 4, 4, GREEN); // 16 pixels: below minPixels
+    assert!(decide(&mut engine, &img, 0).is_none());
+    paint(&mut img, 60, 140, 10, 10, GREEN);
+    let action = decide(&mut engine, &img, 0).unwrap();
+    assert!((action.target.x - 0.65).abs() < 1e-9, "{:?}", action.target);
+    assert!(
+        (action.target.y - (145.0 / 200.0 + 0.01)).abs() < 1e-9,
+        "{:?}",
+        action.target
+    );
+}
+
+#[test]
+fn first_rule_wins_and_disabled_or_cooling_rules_are_skipped() {
+    let json = |first_enabled: bool| {
+        format!(
+            r#"{{ "name": "order", "rules": [
+              {{ "id": "a", "name": "A", "enabled": {first_enabled}, "cooldownMs": 5000,
+                 "when": {{ "pixel": {{ "point": {{ "x": 0.505, "y": 0.805 }}, "rgb": [30, 240, 90] }} }},
+                 "do": {{ "click": {{ "target": {{ "fixed": {{ "x": 0.1, "y": 0.1 }} }} }} }} }},
+              {{ "id": "b", "name": "B",
+                 "when": {{ "pixel": {{ "point": {{ "x": 0.505, "y": 0.805 }}, "rgb": [30, 240, 90] }} }},
+                 "do": {{ "click": {{ "target": {{ "fixed": {{ "x": 0.2, "y": 0.2 }} }} }} }} }}
+            ] }}"#
+        )
+    };
+    let mut img = frame();
+    paint(&mut img, 45, 155, 10, 10, GREEN);
+
+    let mut on = engine(&json(true));
+    let a = decide(&mut on, &img, 0).unwrap();
+    assert_eq!(a.id, "a");
+    on.action_completed(&a, Duration::ZERO);
+    assert_eq!(
+        decide(&mut on, &img, 1000).unwrap().id,
+        "b",
+        "a is cooling down"
+    );
+    assert_eq!(
+        decide(&mut on, &img, 5000).unwrap().id,
+        "a",
+        "cooldown over"
+    );
+
+    let mut off = engine(&json(false));
+    assert_eq!(decide(&mut off, &img, 0).unwrap().id, "b");
+}
+
+#[test]
+fn wait_until_ends_when_next_screen_appears_or_times_out() {
+    let mut engine = engine(
+        r#"{ "name": "flow",
+          "screens": [ { "id": "open", "name": "Menu open",
+            "check": { "all": [
+              { "pixel": { "point": { "x": 0.105, "y": 0.105 }, "rgb": [255, 200, 23] } },
+              { "not": { "pixel": { "point": { "x": 0.905, "y": 0.105 }, "rgb": [255, 200, 23] } } }
+            ] } } ],
+          "rules": [ { "id": "open-menu", "name": "Open menu",
+            "when": { "pixel": { "point": { "x": 0.505, "y": 0.805 }, "rgb": [30, 240, 90] } },
+            "do": { "click": { "target": { "fixed": { "x": 0.505, "y": 0.805 } } } },
+            "then": { "waitUntil": { "check": { "screen": { "id": "open" } }, "timeoutMs": 3000 } } } ] }"#,
+    );
+    let mut img = frame();
+    paint(&mut img, 45, 155, 10, 10, GREEN);
+    let action = decide(&mut engine, &img, 0).unwrap();
+    engine.action_completed(&action, Duration::ZERO);
+    assert!(
+        decide(&mut engine, &img, 1000).is_none(),
+        "menu not open yet"
+    );
+    assert!(decide(&mut engine, &img, 3000).is_some(), "timed out");
+
+    let action = decide(&mut engine, &img, 3000).unwrap();
+    engine.action_completed(&action, Duration::from_millis(3000));
+    paint(&mut img, 5, 15, 10, 10, GOLD);
+    assert!(decide(&mut engine, &img, 3100).is_some(), "menu opened");
+}
+
+#[test]
+fn rejects_unsafe_files() {
+    let bad = [
+        r#"{ "name": "x", "rules": [ { "id": "a", "name": "A", "screen": "nope",
+            "when": { "all": [ { "pixel": { "point": { "x": 0.5, "y": 0.5 }, "rgb": [0,0,0] } } ] },
+            "do": { "click": { "target": { "fixed": { "x": 0.5, "y": 0.5 } } } } } ] }"#,
+        r#"{ "name": "x", "screens": [
+            { "id": "a", "name": "A", "check": { "screen": { "id": "b" } } },
+            { "id": "b", "name": "B", "check": { "screen": { "id": "a" } } } ] }"#,
+        r#"{ "name": "x", "rules": [ { "id": "a", "name": "A",
+            "when": { "pixel": { "point": { "x": 0.5, "y": 0.5 }, "rgb": [0,0,0] } },
+            "do": { "click": { "target": { "found": {} } } } } ] }"#,
+        r#"{ "name": "x", "rules": [ { "id": "a", "name": "A",
+            "when": { "pixel": { "point": { "x": 1.5, "y": 0.5 }, "rgb": [0,0,0] } },
+            "do": { "click": { "target": { "fixed": { "x": 0.5, "y": 0.5 } } } } } ] }"#,
+    ];
+    for json in bad {
+        assert!(RuleProfile::from_json(json).is_err(), "{json}");
+    }
+}
+
+#[test]
+fn sample_profile_loads_and_round_trips() {
+    let json = include_str!("../../../profiles/sample-idle-game.json");
+    let profile = RuleProfile::from_json(json).unwrap();
+    assert!(profile.rules.len() >= 5);
+    let again = RuleProfile::from_json(&profile.to_json().unwrap()).unwrap();
+    assert_eq!(profile, again);
+}

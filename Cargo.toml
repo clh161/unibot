@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/core", "crates/rules", "crates/platform-macos", "app"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+unibot-core = { path = "crates/core" }

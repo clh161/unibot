@@ -1,0 +1,297 @@
+// The panel talks to the native Rust core through Tauri commands. Opened in a
+// plain browser (npm run dev), it uses a simulated backend instead, so the UI
+// can be designed and screenshotted without a Mac or a game.
+import { invoke } from "@tauri-apps/api/core";
+
+export type RunState = "paused" | "running" | "stopping";
+
+export interface Profile {
+  key: string;
+  title: string;
+  subtitle: string;
+  /** The app whose window the profile watches. */
+  windowApp: string | null;
+}
+
+export interface PanelView {
+  profiles: Profile[];
+  profile: string;
+  preview: boolean;
+  state: RunState;
+  detail: string;
+  runSeconds: number;
+  canRun: boolean;
+  canPause: boolean;
+  canSwitch: boolean;
+  permissions: { screenRecording: boolean; accessibility: boolean; accessibilityNeeded: boolean };
+  activity: Activity;
+}
+
+export interface ActivityEvent {
+  /** Wall clock, ms since the Unix epoch. */
+  atMs: number;
+  kind: "click" | "preview" | "error" | "info";
+  text: string;
+}
+
+/** What the bot has done for the selected profile (running time only). */
+export interface Activity {
+  rules: { rule: string; count: number }[];
+  total: number;
+  perMinute: number;
+  sinceLast: number | null;
+  stuck: boolean;
+  /** Newest first, at most 50. */
+  log: ActivityEvent[];
+}
+
+export type Permission = "accessibility" | "screen-recording";
+
+/** A game-window capture kept on disk; width/height are window points. */
+export interface SnapshotInfo {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  url: string;
+}
+
+export interface Backend {
+  view(): Promise<PanelView>;
+  run(): Promise<void>;
+  pause(): Promise<void>;
+  selectProfile(key: string): Promise<boolean>;
+  /** Adds Unibot to the permission's list and opens that System Settings page. */
+  openPermission(kind: Permission): Promise<void>;
+  /** Restarts Unibot (a new Screen Recording grant needs it). */
+  relaunch(): Promise<void>;
+  /** Apps with a visible window, for picking a new profile's game window. */
+  listWindows(): Promise<string[]>;
+  /** Makes a colour-rule profile (and selects it when paused); resolves to its key. */
+  createProfile(title: string, windowApp: string): Promise<string>;
+  updateProfile(key: string, title: string, windowApp: string): Promise<void>;
+  /** Deletes a profile with its rules and snapshots. */
+  deleteProfile(key: string): Promise<void>;
+  /** The profile's rule file as JSON: the user's saved copy, else the shipped one. */
+  loadRules(key: string): Promise<string>;
+  /** Saves the rule file; resolves to the rules the bot will skip as unfinished. */
+  saveRules(key: string, json: string): Promise<string[]>;
+  listSnapshots(key: string): Promise<SnapshotInfo[]>;
+  captureSnapshot(key: string): Promise<SnapshotInfo>;
+  deleteSnapshot(key: string, id: string): Promise<void>;
+}
+
+const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+const tauriBackend: Backend = {
+  view: () => invoke<PanelView>("panel_view"),
+  run: () => invoke("run_bot"),
+  pause: () => invoke("pause_bot"),
+  selectProfile: (key) => invoke<boolean>("select_profile", { key }),
+  openPermission: (kind) => invoke("open_permission", { kind }),
+  relaunch: () => invoke("relaunch"),
+  listWindows: () => invoke<string[]>("list_windows"),
+  createProfile: (title, windowApp) => invoke<string>("create_profile", { title, windowApp }),
+  updateProfile: (key, title, windowApp) => invoke("update_profile", { key, title, windowApp }),
+  deleteProfile: (key) => invoke("delete_profile", { key }),
+  loadRules: (key) => invoke<string>("rules_load", { key }),
+  saveRules: (key, json) => invoke<string[]>("rules_save", { key, json }),
+  listSnapshots: (key) => invoke<SnapshotInfo[]>("snapshot_list", { key }),
+  captureSnapshot: (key) => invoke<SnapshotInfo>("snapshot_capture", { key }),
+  deleteSnapshot: (key, id) => invoke("snapshot_delete", { key, id }),
+};
+
+/** A browser-only stand-in that mimics the Rust panel's rules. */
+export function mockBackend(): Backend {
+  const params = new URLSearchParams(location.search);
+  const preview = params.has("preview");
+  const custom = (key: string, title: string, windowApp: string): Profile => ({
+    key,
+    title,
+    subtitle: `Colour rules · ${windowApp}`,
+    windowApp,
+  });
+  // ?empty starts with no profiles, like after deleting them all.
+  const profiles: Profile[] = params.has("empty")
+    ? []
+    : [custom("my-game", "My game", "iPhone Mirroring"), custom("sample-idle-game", "Sample idle game", "iPhone Mirroring")];
+  const ready = (key: string) => {
+    const p = profiles.find((x) => x.key === key);
+    if (!p) return "Make a profile with New profile to start.";
+    return `Ready. Open ${p.title} in ${p.windowApp}.`;
+  };
+  const slug = (title: string) => {
+    const base = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "profile";
+    let key = base;
+    for (let n = 2; profiles.some((p) => p.key === key); n++) key = `${base}-${n}`;
+    return key;
+  };
+  const activity = [
+    "Challenge tower · Two-frame check passed",
+    "Get tower rewards · Waiting for cooldown",
+    "Go to Tower · Watching for the City screen",
+    "No rule matches · Waiting",
+  ];
+  let profile = params.get("profile") ?? profiles[0]?.key ?? "";
+  let running = params.has("running");
+  let detail = running ? activity[0] : ready(profile);
+  let accumulated = running ? 754 : 0;
+  let resumedAt = Date.now();
+  const captures: Record<string, SnapshotInfo[]> = {};
+  // Simulated activity: a click every 2.5 s while running, ?stuck forces the warning.
+  const log: ActivityEvent[] = [];
+  const counts: Record<string, number> = {};
+  let lastClick: number | null = null;
+  let nextClick = 0;
+  const rulesFor = () => ["Challenge tower", "Get tower rewards", "Go to Tower"];
+  const push = (kind: ActivityEvent["kind"], text: string) => {
+    log.unshift({ atMs: Date.now(), kind, text });
+    log.length = Math.min(log.length, 50);
+  };
+  const t0 = Date.now();
+  const elapsed = () => accumulated + (running ? (Date.now() - resumedAt) / 1000 : 0);
+  return {
+    async view() {
+      const t = (Date.now() - t0) / 1000;
+      if (running) detail = activity[Math.floor(t / 2.5) % activity.length];
+      if (running && !params.has("stuck") && elapsed() >= nextClick) {
+        const names = rulesFor();
+        const rule = names[Math.floor(elapsed() / 2.5) % 3 === 2 ? 1 : Math.floor(elapsed()) % 2 ? 0 : 2];
+        counts[rule] = (counts[rule] ?? 0) + 1;
+        lastClick = elapsed();
+        nextClick = elapsed() + 2.5;
+        push(preview ? "preview" : "click", `${rule} → ${preview ? "would click" : "click"} (${120 + names.indexOf(rule) * 40}, 563)`);
+      }
+      const since = lastClick ?? (log.length ? 0 : null);
+      const sinceLast = params.has("stuck") && running ? 195 : since === null ? null : Math.floor(elapsed() - since);
+      return {
+        profiles: [...profiles],
+        profile,
+        preview,
+        state: running ? "running" : "paused",
+        detail,
+        runSeconds: Math.floor(elapsed()),
+        canRun: !running && profiles.some((p) => p.key === profile),
+        canPause: running,
+        canSwitch: !running,
+        activity: {
+          rules: Object.entries(counts)
+            .map(([rule, count]) => ({ rule, count }))
+            .sort((a, b) => b.count - a.count),
+          total: Object.values(counts).reduce((a, b) => a + b, 0),
+          perMinute: Math.min(24, Object.values(counts).reduce((a, b) => a + b, 0)),
+          sinceLast,
+          stuck: running && (sinceLast ?? 0) >= 180,
+          log: [...log],
+        },
+        permissions: {
+          screenRecording: !params.has("norec"),
+          accessibility: !params.has("noax"),
+          accessibilityNeeded: !preview,
+        },
+      };
+    },
+    async run() {
+      if (running || !profiles.some((p) => p.key === profile)) return;
+      running = true;
+      resumedAt = Date.now();
+      push("info", "Running");
+      detail = "Reading a fresh game screenshot…";
+    },
+    async pause() {
+      if (!running) return;
+      accumulated = elapsed();
+      running = false;
+      detail = "Paused: Pause pressed. No new clicks will be sent.";
+      push("info", "Paused: Pause pressed");
+    },
+    async selectProfile(key) {
+      if (running) return false;
+      if (key !== profile) {
+        profile = key;
+        detail = ready(key);
+      }
+      return true;
+    },
+    async openPermission() {},
+    async listWindows() {
+      await new Promise((r) => setTimeout(r, 400)); // like a real window scan
+      return ["Finder", "iPhone Mirroring", "Safari", "Steam"];
+    },
+    async createProfile(title, windowApp) {
+      if (!title.trim()) throw new Error("Give the profile a name.");
+      const p = custom(slug(title), title.trim(), windowApp);
+      profiles.push(p);
+      if (!running) {
+        profile = p.key;
+        detail = ready(p.key);
+      }
+      return p.key;
+    },
+    async updateProfile(key, title, windowApp) {
+      const i = profiles.findIndex((p) => p.key === key);
+      if (i < 0) throw new Error("Unknown profile");
+      profiles[i] = custom(key, title.trim(), windowApp);
+      if (profile === key && !running) detail = ready(key);
+    },
+    async deleteProfile(key) {
+      if (profile === key && running) throw new Error("Pause the bot before deleting its profile.");
+      const i = profiles.findIndex((p) => p.key === key);
+      if (i < 0) throw new Error("Unknown profile");
+      profiles.splice(i, 1);
+      localStorage.removeItem(`unibot.rules.${key}.v1`);
+      delete captures[key];
+      if (profile === key) {
+        profile = profiles[0]?.key ?? "";
+        detail = ready(profile);
+      }
+    },
+    async relaunch() {
+      location.reload();
+    },
+    // Rules live in localStorage and captures in memory, so the Rules tab
+    // can be tried without the Rust core.
+    async loadRules(key) {
+      const saved = localStorage.getItem(`unibot.rules.${key}.v1`);
+      if (saved) return saved;
+      if (key === "sample-idle-game") {
+        return JSON.stringify((await import("../../../profiles/sample-idle-game.json")).default);
+      }
+      const { starterProfile } = await import("./rules/model");
+      const p = profiles.find((x) => x.key === key);
+      return JSON.stringify(starterProfile(p ?? { title: key }));
+    },
+    async saveRules(key, json) {
+      localStorage.setItem(`unibot.rules.${key}.v1`, json);
+      return [];
+    },
+    async listSnapshots(key) {
+      return captures[key] ?? [];
+    },
+    async captureSnapshot(key) {
+      const { sampleSnapshots } = await import("./rules/snapshots");
+      const list = (captures[key] ??= []);
+      const sample = sampleSnapshots()[list.length % 4];
+      // Real captures are Retina-sized: double the sample so the preview
+      // exercises the same point/pixel scaling.
+      const img = new Image();
+      img.src = sample.url;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = sample.width * 2;
+      canvas.height = sample.height * 2;
+      const ctx = canvas.getContext("2d")!;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const shot = { id: `snap-${Date.now()}`, name: `Capture ${list.length + 1}`, width: sample.width, height: sample.height, url: canvas.toDataURL() };
+      list.push(shot);
+      return shot;
+    },
+    async deleteSnapshot(key, id) {
+      captures[key] = (captures[key] ?? []).filter((s) => s.id !== id);
+    },
+  };
+}
+
+export const backend: Backend = inTauri ? tauriBackend : mockBackend();
+export const isMock = !inTauri;

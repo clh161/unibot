@@ -1,0 +1,1199 @@
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { backend, isMock, type Profile } from "../backend";
+import {
+  checkItems, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, round4, uid, ruleVerdict, screenVerdict,
+  type After, type Check, type Frame, type Outcome, type Pt, type RGB, type Rule, type RuleProfile, type RuleResult,
+} from "./model";
+import { SNAP_H, SNAP_W, blankSnapshot, decodeSnapshot, sampleSnapshots, type Snapshot } from "./snapshots";
+import "./rules.css";
+
+type Tool = "pick" | "region" | "target" | null;
+type Sel = { kind: "rule" | "screen"; id: string };
+
+/**
+ * Two-step confirm for destructive buttons. The macOS webview ignores
+ * window.confirm (it returns false), so the first press arms the button and a
+ * second press within 3 s does the action.
+ */
+function useArm() {
+  const [armed, setArmed] = useState<string | null>(null);
+  useEffect(() => {
+    if (!armed) return;
+    const t = window.setTimeout(() => setArmed(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [armed]);
+  return {
+    armed,
+    press(id: string, action: () => void) {
+      if (armed === id) {
+        setArmed(null);
+        action();
+      } else {
+        setArmed(id);
+      }
+    },
+  };
+}
+
+/** Game colours drift a little between frames; exact matches miss too often. */
+const DEFAULT_TOLERANCE = 10;
+
+/** The current snapshot's window size in points, for X/Y shown in the editor. */
+const SizeCtx = createContext({ w: SNAP_W, h: SNAP_H });
+function useGeo() {
+  const { w, h } = useContext(SizeCtx);
+  return {
+    w,
+    h,
+    /** Window points, as the cursor readout shows them. */
+    px: (pt: Pt) => ({ x: Math.floor(pt.x * w), y: Math.floor(pt.y * h) }),
+    snapPoint: (x: number, y: number): Pt => ({ x: round4((x + 0.5) / w), y: round4((y + 0.5) / h) }),
+  };
+}
+
+/** Remount per panel profile (key={owner.key}) so each keeps its own rules. */
+export default function RulesView({ owner }: { owner: Profile }) {
+  const profileKey = owner.key;
+  const [profile, setProfile] = useState<RuleProfile | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  useEffect(() => {
+    backend
+      .loadRules(profileKey)
+      .then((json) => setProfile(JSON.parse(json) as RuleProfile))
+      .catch((e) => setLoadError(String(e)));
+  }, [profileKey]);
+  if (!profile) {
+    return <section className="rules"><div className="empty">{loadError ? `Cannot load rules: ${loadError}` : "Loading rules…"}</div></section>;
+  }
+  return <Editor owner={owner} initial={profile} />;
+}
+
+function Editor({ owner, initial }: { owner: Profile; initial: RuleProfile }) {
+  const profileKey = owner.key;
+  // The browser preview's sample profile comes with drawn sample snapshots.
+  const demo = isMock && profileKey === "sample-idle-game";
+  const samples = useMemo(() => (demo ? sampleSnapshots() : []), [demo]);
+  const [captured, setCaptured] = useState<Snapshot[]>([]);
+  const [capturing, setCapturing] = useState(false);
+  const [snapError, setSnapError] = useState<string | null>(null);
+  const snapshots = useMemo(() => {
+    const list = [...samples, ...captured];
+    return list.length ? list : [blankSnapshot()];
+  }, [samples, captured]);
+  const [profile, setProfile] = useState<RuleProfile>(initial);
+  const [snapId, setSnapId] = useState(demo ? "bounty" : "");
+  const [save, setSave] = useState<{ error?: string; skipped: string[] }>({ skipped: [] });
+  const reset = useArm();
+  const [sel, setSel] = useState<Sel>({ kind: "rule", id: initial.rules[0]?.id ?? "" });
+  const [focus, setFocus] = useState<number | null>(null);
+  const [tool, setTool] = useState<Tool>(null);
+  const [showJson, setShowJson] = useState(false);
+
+  // Save shortly after each edit; the bot reads this file when Run is pressed.
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    const t = window.setTimeout(() => {
+      backend
+        .saveRules(profileKey, JSON.stringify(profile))
+        .then((skipped) => setSave({ skipped }))
+        .catch((e) => setSave({ error: String(e), skipped: [] }));
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [profileKey, profile]);
+
+  useEffect(() => {
+    let live = true;
+    backend
+      .listSnapshots(profileKey)
+      .then((list) => Promise.all(list.map(decodeSnapshot)))
+      .then((list) => {
+        if (!live) return;
+        setCaptured(list);
+        if (list.length) setSnapId((cur) => cur || list[list.length - 1].id);
+      })
+      .catch((e) => live && setSnapError(String(e)));
+    return () => {
+      live = false;
+    };
+  }, [profileKey]);
+
+  const capture = async () => {
+    setCapturing(true);
+    setSnapError(null);
+    try {
+      const shot = await decodeSnapshot(await backend.captureSnapshot(profileKey));
+      setCaptured((list) => [...list, shot]);
+      setSnapId(shot.id);
+    } catch (e) {
+      setSnapError(String(e));
+    } finally {
+      setCapturing(false);
+    }
+  };
+  const removeSnapshot = async (id: string) => {
+    try {
+      await backend.deleteSnapshot(profileKey, id);
+      setCaptured((list) => list.filter((s) => s.id !== id));
+    } catch (e) {
+      setSnapError(String(e));
+    }
+  };
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setTool(null);
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, []);
+
+  const snap = snapshots.find((s) => s.id === snapId) ?? snapshots[0];
+  const frame = snap.frame;
+  const winner = enginePick(frame, profile);
+  const rule = sel.kind === "rule" ? profile.rules.find((r) => r.id === sel.id) : undefined;
+  const screen = sel.kind === "screen" ? profile.screens.find((s) => s.id === sel.id) : undefined;
+  const items: Check[] = rule ? checkItems(rule.when) : screen ? checkItems(screen.check) : [];
+
+  const updateRule = (id: string, f: (r: Rule) => Rule) =>
+    setProfile((p) => ({ ...p, rules: p.rules.map((r) => (r.id === id ? f(r) : r)) }));
+  const setItems = (next: Check[]) => {
+    if (rule) updateRule(rule.id, (r) => ({ ...r, when: { all: next } }));
+    if (screen) {
+      setProfile((p) => ({
+        ...p,
+        screens: p.screens.map((s) => (s.id === screen.id ? { ...s, check: { all: next } } : s)),
+      }));
+    }
+  };
+  const addItem = (c: Check) => {
+    setItems([...items, c]);
+    setFocus(items.length);
+  };
+
+  const select = (next: Sel) => {
+    setSel(next);
+    setFocus(null);
+    setTool(null);
+  };
+
+  return (
+    <SizeCtx.Provider value={{ w: snap.width, h: snap.height }}>
+    <section className="rules">
+      <div className="rules-bar">
+        <div className="rules-title">
+          <span className="eyebrow">Rule profile</span>
+          <input
+            className="name-input big"
+            value={profile.name}
+            onChange={(e) => setProfile({ ...profile, name: e.target.value })}
+          />
+        </div>
+        <div className={"engine-pick" + (winner ? " hit" : "")}>
+          <span className="dot" />
+          {winner ? (
+            <>On this snapshot the bot would click <b>{profile.rules.find((r) => r.id === winner)?.name}</b></>
+          ) : (
+            <>On this snapshot no rule matches, so the bot waits</>
+          )}
+        </div>
+        <div className="bar-actions">
+          <button className="chip-btn" onClick={() => setShowJson(true)}>JSON</button>
+          <button
+            className={"chip-btn" + (reset.armed ? " danger-armed" : "")}
+            title="Remove every rule and screen from this profile"
+            onClick={() =>
+              reset.press("reset", () => {
+                const p = starterProfile(owner);
+                setProfile(p);
+                select({ kind: "rule", id: p.rules[0]?.id ?? "" });
+              })
+            }
+          >
+            {reset.armed ? "Click again to reset" : "Reset"}
+          </button>
+        </div>
+      </div>
+
+      <div className="rules-grid">
+        <RuleList
+          profile={profile}
+          frame={frame}
+          winner={winner}
+          sel={sel}
+          onSelect={select}
+          setProfile={setProfile}
+        />
+
+        <div className="stage-col">
+          <SnapshotStrip
+            snapshots={snapshots}
+            profile={profile}
+            current={snap.id}
+            onPick={setSnapId}
+            sel={sel}
+            capturing={capturing}
+            onCapture={capture}
+            onDelete={removeSnapshot}
+          />
+          {snapError && <div className="snap-error">{snapError}</div>}
+          <Stage
+            snap={snap}
+            items={items}
+            focus={focus}
+            tool={tool}
+            setTool={setTool}
+            rule={rule}
+            ruleResult={rule ? evaluateRule(frame, rule, profile) : undefined}
+            profile={profile}
+            onFocus={setFocus}
+            onAdd={addItem}
+            onTarget={(pt) => rule && updateRule(rule.id, (r) => ({ ...r, do: { click: { target: { fixed: pt } } } }))}
+          />
+        </div>
+
+        <div className="editor-col">
+          {rule && (
+            <RuleEditor
+              rule={rule}
+              profile={profile}
+              frame={frame}
+              winner={winner}
+              snapshots={snapshots}
+              snapId={snap.id}
+              onSnap={setSnapId}
+              items={items}
+              focus={focus}
+              setFocus={setFocus}
+              setItems={setItems}
+              tool={tool}
+              setTool={setTool}
+              update={(f) => updateRule(rule.id, f)}
+              remove={() => {
+                setProfile((p) => ({ ...p, rules: p.rules.filter((r) => r.id !== rule.id) }));
+                select({ kind: "rule", id: profile.rules.find((r) => r.id !== rule.id)?.id ?? "" });
+              }}
+            />
+          )}
+          {screen && (
+            <ScreenEditor
+              screenId={screen.id}
+              profile={profile}
+              frame={frame}
+              snapshots={snapshots}
+              snapId={snap.id}
+              onSnap={setSnapId}
+              items={items}
+              focus={focus}
+              setFocus={setFocus}
+              setItems={setItems}
+              tool={tool}
+              setTool={setTool}
+              setProfile={setProfile}
+              onRemoved={() => select({ kind: "rule", id: profile.rules[0]?.id ?? "" })}
+            />
+          )}
+          {!rule && !screen && <div className="empty">Pick a rule or screen on the left, or add one.</div>}
+        </div>
+      </div>
+
+      {showJson && <JsonDialog profile={profile} onClose={() => setShowJson(false)} onApply={setProfile} />}
+      <div className="mock-note">
+        {save.error
+          ? `Not saved: ${save.error}`
+          : save.skipped.length
+            ? `Saved · the bot skips ${save.skipped.length} unfinished: ${save.skipped.join("; ")}`
+            : "Saved automatically · Run uses these rules"}
+        {isMock && " · browser preview"}
+      </div>
+    </section>
+    </SizeCtx.Provider>
+  );
+}
+
+/* ---------- left column: rules + screens ---------- */
+
+function RuleList(props: {
+  profile: RuleProfile;
+  frame: Frame;
+  winner: string | null;
+  sel: Sel;
+  onSelect: (s: Sel) => void;
+  setProfile: (f: (p: RuleProfile) => RuleProfile) => void;
+}) {
+  const { profile, frame, winner, sel, onSelect, setProfile } = props;
+  const move = (i: number, d: number) =>
+    setProfile((p) => {
+      const rules = [...p.rules];
+      const j = i + d;
+      if (j < 0 || j >= rules.length) return p;
+      [rules[i], rules[j]] = [rules[j], rules[i]];
+      return { ...p, rules };
+    });
+  return (
+    <aside className="side-col">
+      <div className="section-head">
+        <span className="eyebrow">Rules <span className="count">top wins</span></span>
+        <button
+          className="chip-btn"
+          onClick={() => {
+            const r = newRule(profile);
+            setProfile((p) => ({ ...p, rules: [r, ...p.rules] }));
+            onSelect({ kind: "rule", id: r.id });
+          }}
+        >
+          + Rule
+        </button>
+      </div>
+      <ol className="rule-list">
+        {profile.rules.map((r, i) => {
+          const res = evaluateRule(frame, r, profile);
+          const state = !r.enabled ? "off" : r.id === winner ? "win" : res.status === "match" ? "match" : "idle";
+          const scr = profile.screens.find((s) => s.id === r.screen);
+          return (
+            <li key={r.id} className={"rule-row " + state + (sel.kind === "rule" && sel.id === r.id ? " selected" : "")}>
+              <button className="rule-main" onClick={() => onSelect({ kind: "rule", id: r.id })}>
+                <span className="idx">{i + 1}</span>
+                <span className={"state-dot " + state} title={state === "win" ? "Would click now" : explainRule(frame, r, profile)} />
+                <span className="rule-text">
+                  <span className="rule-name">{r.name}</span>
+                  <span className="rule-sub">
+                    {scr ? scr.name : "Any screen"}
+                    {r.cooldownMs > 0 && ` · every ${fmtMs(r.cooldownMs)}`}
+                    {state === "win" && <b className="win-tag"> · clicks now</b>}
+                  </span>
+                </span>
+              </button>
+              <span className="row-tools">
+                <button className="icon-btn" title="Move up" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+                <button className="icon-btn" title="Move down" disabled={i === profile.rules.length - 1} onClick={() => move(i, 1)}>↓</button>
+                <Switch
+                  on={r.enabled}
+                  onChange={(on) => setProfile((p) => ({ ...p, rules: p.rules.map((x) => (x.id === r.id ? { ...x, enabled: on } : x)) }))}
+                />
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+
+      <div className="section-head screens-head">
+        <span className="eyebrow">Screens</span>
+        <button
+          className="chip-btn"
+          onClick={() => {
+            const id = uid("screen", profile.screens.map((s) => s.id));
+            setProfile((p) => ({ ...p, screens: [...p.screens, { id, name: "New screen", check: { all: [] } }] }));
+            onSelect({ kind: "screen", id });
+          }}
+        >
+          + Screen
+        </button>
+      </div>
+      <ul className="screen-list">
+        {profile.screens.map((s) => {
+          const on = checkItems(s.check).length > 0 && evaluate(frame, s.check, profile).passed;
+          return (
+            <li key={s.id}>
+              <button
+                className={"screen-row" + (sel.kind === "screen" && sel.id === s.id ? " selected" : "")}
+                onClick={() => onSelect({ kind: "screen", id: s.id })}
+              >
+                <span className={"state-dot " + (on ? "match" : "idle")} />
+                <span className="rule-name">{s.name}</span>
+                <span className="rule-sub">{on ? "showing" : "not showing"}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </aside>
+  );
+}
+
+/* ---------- middle column: snapshots + canvas ---------- */
+
+function SnapshotStrip(props: {
+  snapshots: Snapshot[];
+  profile: RuleProfile;
+  current: string;
+  onPick: (id: string) => void;
+  sel: Sel;
+  capturing: boolean;
+  onCapture: () => void;
+  onDelete: (id: string) => void;
+}) {
+  const del = useArm();
+  return (
+    <div className="snap-strip">
+      {props.snapshots.map((s) => {
+        const pick = enginePick(s.frame, props.profile);
+        const name = props.profile.rules.find((r) => r.id === pick)?.name;
+        return (
+          <div key={s.id} className="snap-cell">
+            <button
+              className={"snap" + (s.id === props.current ? " active" : "")}
+              title={`${s.name} · ${s.width}×${s.height} pt · ${s.frame.width}×${s.frame.height} px`}
+              onClick={() => props.onPick(s.id)}
+            >
+              <img src={s.url} alt="" />
+              <span className="snap-name">{s.name}</span>
+              <span className={"snap-pick" + (pick ? " hit" : "")}>{name ? `→ ${name}` : "→ wait"}</span>
+            </button>
+            {s.captured && (
+              <button
+                className={"snap-del" + (del.armed === s.id ? " armed" : "")}
+                title={del.armed === s.id ? "Click again to delete" : "Delete this snapshot"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  del.press(s.id, () => props.onDelete(s.id));
+                }}
+              >
+                {del.armed === s.id ? "Delete?" : "×"}
+              </button>
+            )}
+          </div>
+        );
+      })}
+      <button
+        className="snap snap-add"
+        disabled={props.capturing}
+        title="Screenshot the game window (works even when it is covered)"
+        onClick={props.onCapture}
+      >
+        <span>＋</span>
+        <span className="snap-name">{props.capturing ? "Capturing…" : "Capture"}</span>
+        <span className="snap-pick">game window</span>
+      </button>
+    </div>
+  );
+}
+
+function Stage(props: {
+  snap: Snapshot;
+  items: Check[];
+  focus: number | null;
+  tool: Tool;
+  setTool: (t: Tool) => void;
+  rule?: Rule;
+  ruleResult?: RuleResult;
+  profile: RuleProfile;
+  onFocus: (i: number) => void;
+  onAdd: (c: Check) => void;
+  onTarget: (pt: Pt) => void;
+}) {
+  const { snap, items, focus, tool, setTool, rule, ruleResult, profile } = props;
+  const geo = useGeo();
+  const stage = useRef<HTMLDivElement>(null);
+  const mask = useRef<HTMLCanvasElement>(null);
+  const loupe = useRef<HTMLCanvasElement>(null);
+  const img = useRef<HTMLImageElement>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; rgb: RGB } | null>(null);
+  const [drag, setDrag] = useState<{ a: { x: number; y: number }; b: { x: number; y: number } } | null>(null);
+
+  const toPx = (e: ReactPointerEvent) => {
+    const r = stage.current!.getBoundingClientRect();
+    const x = Math.min(geo.w - 1, Math.max(0, Math.floor(((e.clientX - r.left) / r.width) * geo.w)));
+    const y = Math.min(geo.h - 1, Math.max(0, Math.floor(((e.clientY - r.top) / r.height) * geo.h)));
+    return { x, y };
+  };
+
+  // Paint every pixel the focused check would accept, so a loose tolerance
+  // that also matches other parts of the screen is visible at once.
+  const focused = focus !== null ? items[focus] : undefined;
+  // The mask is drawn at the frame's own resolution (Retina captures too).
+  const FW = snap.frame.width, FH = snap.frame.height;
+  useEffect(() => {
+    const c = mask.current;
+    if (!c) return;
+    const ctx = c.getContext("2d")!;
+    ctx.clearRect(0, 0, FW, FH);
+    const inner = focused && "not" in focused ? focused.not : focused;
+    if (!inner || !("pixel" in inner || "region" in inner)) return;
+    const spec = "pixel" in inner ? inner.pixel : inner.region;
+    const out = ctx.createImageData(FW, FH);
+    const d = snap.frame.data;
+    let x0 = 0, y0 = 0, x1 = FW, y1 = FH;
+    if ("region" in inner) {
+      const r = inner.region.rect;
+      x0 = Math.floor(r.x * FW); y0 = Math.floor(r.y * FH);
+      x1 = Math.min(FW, Math.ceil((r.x + r.width) * FW)); y1 = Math.min(FH, Math.ceil((r.y + r.height) * FH));
+    }
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * FW + x) * 4;
+        const diff = Math.max(Math.abs(d[i] - spec.rgb[0]), Math.abs(d[i + 1] - spec.rgb[1]), Math.abs(d[i + 2] - spec.rgb[2]));
+        if (diff <= spec.tolerance) {
+          out.data[i] = 255; out.data[i + 1] = 0; out.data[i + 2] = 200; out.data[i + 3] = 170;
+        }
+      }
+    }
+    ctx.putImageData(out, 0, 0);
+  }, [focused, snap]);
+
+  useEffect(() => {
+    const c = loupe.current;
+    if (!c || !img.current) return;
+    const ctx = c.getContext("2d")!;
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, c.width, c.height);
+    if (!hover) return;
+    // Hover is in points; the image may be larger (Retina), so scale the source.
+    const sx = img.current.naturalWidth / geo.w, sy = img.current.naturalHeight / geo.h;
+    ctx.drawImage(img.current, (hover.x - 5) * sx, (hover.y - 5) * sy, 11 * sx, 11 * sy, 0, 0, 88, 88);
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(40, 40, 8, 8);
+  }, [hover]);
+
+  const onMove = (e: ReactPointerEvent) => {
+    const p = toPx(e);
+    const rgb = colorAt(snap.frame, geo.snapPoint(p.x, p.y));
+    if (rgb) setHover({ ...p, rgb });
+    if (drag) setDrag({ ...drag, b: p });
+  };
+  const onDown = (e: ReactPointerEvent) => {
+    const p = toPx(e);
+    if (tool === "region") {
+      (e.target as Element).setPointerCapture?.(e.pointerId);
+      setDrag({ a: p, b: p });
+    }
+  };
+  const onUp = (e: ReactPointerEvent) => {
+    const p = toPx(e);
+    const pt = geo.snapPoint(p.x, p.y);
+    if (tool === "pick") {
+      const rgb = colorAt(snap.frame, pt)!;
+      props.onAdd({ pixel: { point: pt, rgb, tolerance: DEFAULT_TOLERANCE } });
+    } else if (tool === "target") {
+      props.onTarget(pt);
+      setTool(null);
+    } else if (tool === "region" && drag) {
+      const x = Math.min(drag.a.x, p.x), y = Math.min(drag.a.y, p.y);
+      const w = Math.abs(p.x - drag.a.x) + 1, h = Math.abs(p.y - drag.a.y) + 1;
+      setDrag(null);
+      if (w < 4 || h < 4) return;
+      const rgb = colorAt(snap.frame, geo.snapPoint(drag.a.x, drag.a.y))!;
+      props.onAdd({
+        region: {
+          rect: { x: round4(x / geo.w), y: round4(y / geo.h), width: round4(w / geo.w), height: round4(h / geo.h) },
+          rgb,
+          tolerance: DEFAULT_TOLERANCE,
+          minPixels: 20,
+        },
+      });
+      setTool(null);
+    }
+  };
+
+  const target = ruleResult?.target ?? (rule && "fixed" in rule.do.click.target ? rule.do.click.target.fixed : undefined);
+  const targetLive = ruleResult?.status === "match";
+
+  return (
+    <div className="stage-wrap">
+      <div className="toolbar">
+        <ToolButton tool="pick" cur={tool} set={setTool} label="Pick colour" hint="Click pixels to add colour checks" />
+        <ToolButton tool="region" cur={tool} set={setTool} label="Region" hint="Press on a colour and drag an area to search" />
+        {rule && <ToolButton tool="target" cur={tool} set={setTool} label="Click target" hint="Click where the bot should click" />}
+        <span className="hover-read">
+          {hover ? (
+            <>
+              <span className="swatch" style={{ width: 12, height: 12, background: hex(hover.rgb) }} />
+              <span><em>X</em>{hover.x}</span>
+              <span><em>Y</em>{hover.y}</span>
+              <span>{hex(hover.rgb)}</span>
+            </>
+          ) : (
+            <span className="faint">{tool ? "Esc to stop" : "Hover the snapshot"}</span>
+          )}
+        </span>
+      </div>
+      <div className="stage-row">
+        <div
+          ref={stage}
+          className={"stage" + (tool ? " tool-" + tool : "")}
+          // Never wider than the game window itself: a capture shown at its
+          // own point size stays sharp instead of being stretched.
+          style={{ aspectRatio: `${geo.w} / ${geo.h}`, width: `min(100%, ${geo.w}px)` }}
+          onPointerMove={onMove}
+          onPointerLeave={() => setHover(null)}
+          onPointerDown={onDown}
+          onPointerUp={onUp}
+        >
+          <img ref={img} src={snap.url} alt={snap.name} draggable={false} />
+          <canvas ref={mask} width={FW} height={FH} className="mask" />
+          <svg viewBox={`0 0 ${geo.w} ${geo.h}`} className="overlay">
+            {items.map((c, i) => (
+              <Marker key={i} check={c} i={i} focused={focus === i} outcome={evaluate(snap.frame, c, profile)} onFocus={() => props.onFocus(i)} toolActive={!!tool} />
+            ))}
+            {ruleResult?.found && (
+              <path
+                d={`M${ruleResult.found.x * geo.w} ${ruleResult.found.y * geo.h - 7}l7 7l-7 7l-7 -7z`}
+                className="found-mark"
+              />
+            )}
+            {target && (
+              <g className={"target" + (targetLive ? " live" : "")} transform={`translate(${target.x * geo.w} ${target.y * geo.h})`}>
+                <circle r="11" />
+                <path d="M-18 0h9M9 0h9M0 -18v9M0 9v9" />
+                <text y="32" textAnchor="middle">{targetLive ? "clicks here" : "click target"}</text>
+              </g>
+            )}
+            {drag && (
+              <rect
+                className="drag-rect"
+                x={Math.min(drag.a.x, drag.b.x)}
+                y={Math.min(drag.a.y, drag.b.y)}
+                width={Math.abs(drag.b.x - drag.a.x) + 1}
+                height={Math.abs(drag.b.y - drag.a.y) + 1}
+              />
+            )}
+          </svg>
+        </div>
+        <div className="loupe-col">
+          <canvas ref={loupe} width={88} height={88} className="loupe" />
+          <span className="faint small">Zoom 8×</span>
+          {focused && <span className="mask-key"><span className="swatch" /> pixels this check accepts</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ToolButton({ tool, cur, set, label, hint }: { tool: Tool; cur: Tool; set: (t: Tool) => void; label: string; hint: string }) {
+  return (
+    <button className={"tool" + (cur === tool ? " on" : "")} title={hint} onClick={() => set(cur === tool ? null : tool)}>
+      {tool === "pick" && <PipetteIcon />}
+      {tool === "region" && <RegionIcon />}
+      {tool === "target" && <TargetIcon />}
+      {label}
+    </button>
+  );
+}
+
+function Marker({ check, i, focused, outcome, onFocus, toolActive }: { check: Check; i: number; focused: boolean; outcome: Outcome; onFocus: () => void; toolActive: boolean }) {
+  const inverted = "not" in check;
+  const inner = inverted ? check.not : check;
+  const cls = "marker" + (focused ? " focused" : "") + (outcome.passed ? " pass" : " fail");
+  const style = toolActive ? { pointerEvents: "none" as const } : undefined;
+  const geo = useGeo();
+  if ("pixel" in inner) {
+    const { x, y } = inner.pixel.point;
+    return (
+      <g className={cls} onPointerUp={(e) => { e.stopPropagation(); onFocus(); }} style={style} transform={`translate(${x * geo.w} ${y * geo.h})`}>
+        <circle r={focused ? 12 : 10} className="ring" />
+        <circle r={focused ? 8 : 6.5} fill={hex(inner.pixel.rgb)} className="fill" />
+        <text x="13" y="-10" className="pin-label">{inverted ? `${i + 1} not` : i + 1}</text>
+      </g>
+    );
+  }
+  if ("region" in inner) {
+    const r = inner.region.rect;
+    return (
+      <g className={cls} onPointerUp={(e) => { e.stopPropagation(); onFocus(); }} style={style}>
+        <rect x={r.x * geo.w} y={r.y * geo.h} width={r.width * geo.w} height={r.height * geo.h} className="region-rect" />
+        <text x={r.x * geo.w + 6} y={r.y * geo.h + 16} className="pin-label">{i + 1} region</text>
+      </g>
+    );
+  }
+  return null;
+}
+
+/* ---------- right column: editors ---------- */
+
+interface CheckListProps {
+  items: Check[];
+  profile: RuleProfile;
+  frame: Frame;
+  focus: number | null;
+  setFocus: (i: number | null) => void;
+  setItems: (c: Check[]) => void;
+  tool: Tool;
+  setTool: (t: Tool) => void;
+  exclude?: string;
+}
+
+function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, setTool, exclude }: CheckListProps) {
+  const replace = (i: number, c: Check) => setItems(items.map((x, j) => (j === i ? c : x)));
+  const screens = profile.screens.filter((s) => s.id !== exclude);
+  return (
+    <div className="check-list">
+      {items.length === 0 && (
+        <div className="hint-box">
+          Use <b>Pick colour</b> and click the snapshot to add the first check.
+        </div>
+      )}
+      {items.map((c, i) => (
+        <CheckRow
+          key={i}
+          i={i}
+          check={c}
+          outcome={evaluate(frame, c, profile)}
+          inner={"not" in c ? evaluate(frame, c.not, profile) : undefined}
+          focused={focus === i}
+          onFocus={() => setFocus(focus === i ? null : i)}
+          onChange={(n) => replace(i, n)}
+          onRemove={() => {
+            setItems(items.filter((_, j) => j !== i));
+            setFocus(null);
+          }}
+          screens={screens}
+          frame={frame}
+          profile={profile}
+        />
+      ))}
+      <div className="add-row">
+        <button className={"chip-btn" + (tool === "pick" ? " on" : "")} onClick={() => setTool(tool === "pick" ? null : "pick")}>+ Pixel</button>
+        <button className={"chip-btn" + (tool === "region" ? " on" : "")} onClick={() => setTool(tool === "region" ? null : "region")}>+ Region</button>
+        {screens.length > 0 && (
+          <button className="chip-btn" onClick={() => setItems([...items, { screen: { id: screens[0].id } }])}>+ Screen</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CheckRow(props: {
+  i: number;
+  check: Check;
+  outcome: Outcome;
+  inner?: Outcome;
+  focused: boolean;
+  onFocus: () => void;
+  onChange: (c: Check) => void;
+  onRemove: () => void;
+  screens: { id: string; name: string }[];
+  frame: Frame;
+  profile: RuleProfile;
+}) {
+  const { i, check, outcome, focused, onFocus, onChange, onRemove, screens } = props;
+  const why = explainCheck(props.frame, check, props.profile);
+  const fix = toleranceFix(props.frame, check);
+  const geo = useGeo();
+  const inverted = "not" in check;
+  const base = inverted ? check.not : check;
+  const detail = props.inner ?? outcome;
+  const wrap = (c: Check): Check => (inverted ? { not: c } : c);
+  const pass = <span className={"verdict " + (outcome.passed ? "pass" : "fail")}>{outcome.passed ? "✓" : "✗"}</span>;
+
+  let body;
+  if ("pixel" in base) {
+    const p = geo.px(base.pixel.point);
+    body = (
+      <>
+        <div className="check-top">
+          <span className="swatch big" style={{ background: hex(base.pixel.rgb) }} title="Expected colour" />
+          <span className="check-title">
+            <b>{i + 1}</b> {inverted ? "Pixel is NOT" : "Pixel"} at ({p.x}, {p.y})
+            <span className="check-sub">
+              want {hex(base.pixel.rgb)} · got
+              <span className="swatch" style={{ width: 10, height: 10, background: detail.actual ? hex(detail.actual) : undefined }} />
+              {detail.actual ? hex(detail.actual) : "—"} · diff {detail.diff ?? "—"}
+            </span>
+          </span>
+          {pass}
+        </div>
+        <Tolerance
+          value={base.pixel.tolerance}
+          diff={detail.diff}
+          onChange={(t) => onChange(wrap({ pixel: { ...base.pixel, tolerance: t } }))}
+        />
+      </>
+    );
+  } else if ("region" in base) {
+    const r = base.region.rect;
+    body = (
+      <>
+        <div className="check-top">
+          <span className="swatch big" style={{ background: hex(base.region.rgb) }} />
+          <span className="check-title">
+            <b>{i + 1}</b> {inverted ? "Region has NO" : "Region has"} {hex(base.region.rgb)}
+            <span className="check-sub">
+              area {Math.round(r.width * geo.w)}×{Math.round(r.height * geo.h)} at ({Math.floor(r.x * geo.w)}, {Math.floor(r.y * geo.h)}) ·
+              found {detail.count ?? 0} px, need {base.region.minPixels}
+            </span>
+          </span>
+          {pass}
+        </div>
+        <Tolerance value={base.region.tolerance} onChange={(t) => onChange(wrap({ region: { ...base.region, tolerance: t } }))} />
+        {focused && (
+          <>
+            <label className="field inline">
+              Min pixels
+              <input
+                type="number"
+                min={1}
+                value={base.region.minPixels}
+                onChange={(e) => onChange(wrap({ region: { ...base.region, minPixels: Math.max(1, Number(e.target.value) || 1) } }))}
+              />
+            </label>
+          </>
+        )}
+      </>
+    );
+  } else if ("screen" in base) {
+    body = (
+      <div className="check-top">
+        <span className="swatch big screen-swatch">▣</span>
+        <span className="check-title">
+          <b>{i + 1}</b> {inverted ? "Screen is NOT" : "Screen is"}
+          <select value={base.screen.id} onClick={(e) => e.stopPropagation()} onChange={(e) => onChange(wrap({ screen: { id: e.target.value } }))}>
+            {screens.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </span>
+        {pass}
+      </div>
+    );
+  } else {
+    body = (
+      <div className="check-top">
+        <span className="check-title">Advanced group check · edit in JSON</span>
+        {pass}
+      </div>
+    );
+  }
+
+  return (
+    <div className={"check" + (focused ? " focused" : "") + (outcome.passed ? "" : " failing")} onClick={onFocus}>
+      {body}
+      {why && (
+        <div className="why" onClick={(e) => e.stopPropagation()}>
+          <span>✗ {why}</span>
+          {fix !== null && "pixel" in check && (
+            <button className="mini fix" onClick={() => onChange({ pixel: { ...check.pixel, tolerance: fix } })}>
+              Allow ±{fix}
+            </button>
+          )}
+        </div>
+      )}
+      <div className="check-tools" onClick={(e) => e.stopPropagation()}>
+        <button className={"mini" + (inverted ? " on" : "")} onClick={() => onChange(inverted ? base : { not: base })}>
+          {inverted ? "Inverted" : "Invert"}
+        </button>
+        <button className="mini danger" onClick={onRemove}>Remove</button>
+      </div>
+    </div>
+  );
+}
+
+function Tolerance({ value, diff, onChange }: { value: number; diff?: number; onChange: (v: number) => void }) {
+  return (
+    <label className="tolerance" onClick={(e) => e.stopPropagation()}>
+      <span>Tolerance</span>
+      <input type="range" min={0} max={60} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+      <span className="mono">±{value}</span>
+      {diff !== undefined && <span className={"mono " + (diff <= value ? "ok" : "bad")}>{diff <= value ? "fits" : "too far"}</span>}
+    </label>
+  );
+}
+
+function RuleEditor(props: {
+  rule: Rule;
+  profile: RuleProfile;
+  frame: Frame;
+  winner: string | null;
+  snapshots: Snapshot[];
+  snapId: string;
+  onSnap: (id: string) => void;
+  items: Check[];
+  focus: number | null;
+  setFocus: (i: number | null) => void;
+  setItems: (c: Check[]) => void;
+  tool: Tool;
+  setTool: (t: Tool) => void;
+  update: (f: (r: Rule) => Rule) => void;
+  remove: () => void;
+}) {
+  const { rule, profile, frame, winner, update } = props;
+  const geo = useGeo();
+  const res = evaluateRule(frame, rule, profile);
+  const hasRegion = props.items.some((c) => "region" in c);
+  const t = rule.do.click.target;
+  const winnerName = profile.rules.find((r) => r.id === winner)?.name;
+  const then = rule.then;
+  const thenKind = then === "nothing" ? "nothing" : "wait" in then ? "wait" : "waitUntil";
+  const setThen = (a: After) => update((r) => ({ ...r, then: a }));
+
+  return (
+    <div className="editor">
+      <div className="editor-head">
+        <input className="name-input" value={rule.name} onChange={(e) => update((r) => ({ ...r, name: e.target.value }))} />
+        <Switch on={rule.enabled} onChange={(on) => update((r) => ({ ...r, enabled: on }))} />
+      </div>
+
+      <div className={"result " + (rule.id === winner ? "win" : res.status === "match" ? "match" : "miss")}>
+        {rule.id === winner
+          ? `✓ Matches this snapshot. The bot would click (${geo.px(res.target!).x}, ${geo.px(res.target!).y}).`
+          : res.status === "match"
+            ? `✓ Matches, but “${winnerName}” is higher in the list and wins.`
+            : `✗ Does not fire on this snapshot: ${explainRule(frame, rule, profile)}.`}
+      </div>
+
+      <label className="field">
+        <span className="eyebrow">Only on screen</span>
+        <select value={rule.screen ?? ""} onChange={(e) => update((r) => ({ ...r, screen: e.target.value || null }))}>
+          <option value="">Any screen</option>
+          {profile.screens.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select>
+      </label>
+
+      <div className="block">
+        <span className="eyebrow">When all of these match</span>
+        <CheckList {...props} />
+      </div>
+
+      <div className="block">
+        <span className="eyebrow">Do</span>
+        <div className="seg">
+          <button className={"fixed" in t ? "on" : ""} onClick={() => update((r) => ({ ...r, do: { click: { target: { fixed: "fixed" in t ? t.fixed : res.found ?? { x: 0.5, y: 0.5 } } } } }))}>
+            Click a fixed point
+          </button>
+          <button
+            className={"found" in t ? "on" : ""}
+            disabled={!hasRegion}
+            title={hasRegion ? "" : "Add a Region check first"}
+            onClick={() => update((r) => ({ ...r, do: { click: { target: { found: { offset: { x: 0, y: 0 } } } } } }))}
+          >
+            Click where found
+          </button>
+        </div>
+        {"fixed" in t ? (
+          <div className="row">
+            <span className="mono">Click ({geo.px(t.fixed).x}, {geo.px(t.fixed).y})</span>
+            <button className={"chip-btn" + (props.tool === "target" ? " on" : "")} onClick={() => props.setTool(props.tool === "target" ? null : "target")}>
+              <TargetIcon /> Set on snapshot
+            </button>
+          </div>
+        ) : (
+          <div className="row">
+            <span className="mono">Centre of the found colour</span>
+            <label className="field inline">
+              offset Y
+              <input
+                type="number"
+                value={Math.round(t.found.offset.y * geo.h)}
+                onChange={(e) => update((r) => ({ ...r, do: { click: { target: { found: { offset: { x: t.found.offset.x, y: round4((Number(e.target.value) || 0) / geo.h) } } } } } }))}
+              />
+            </label>
+          </div>
+        )}
+      </div>
+
+      <div className="block">
+        <span className="eyebrow">Then</span>
+        <div className="row">
+          <select
+            value={thenKind}
+            onChange={(e) => {
+              const k = e.target.value;
+              if (k === "nothing") setThen("nothing");
+              else if (k === "wait") setThen({ wait: { ms: 1000 } });
+              else setThen({ waitUntil: { check: { screen: { id: profile.screens[0]?.id ?? "" } }, timeoutMs: 3000 } });
+            }}
+          >
+            <option value="nothing">Keep watching</option>
+            <option value="wait">Wait</option>
+            <option value="waitUntil" disabled={profile.screens.length === 0}>Wait until screen shows</option>
+          </select>
+          {then !== "nothing" && "wait" in then && (
+            <label className="field inline">
+              <input type="number" min={0} step={100} value={then.wait.ms} onChange={(e) => setThen({ wait: { ms: Math.max(0, Number(e.target.value) || 0) } })} />
+              ms
+            </label>
+          )}
+          {then !== "nothing" && "waitUntil" in then && (
+            <>
+              <select
+                value={"screen" in then.waitUntil.check ? then.waitUntil.check.screen.id : ""}
+                onChange={(e) => setThen({ waitUntil: { ...then.waitUntil, check: { screen: { id: e.target.value } } } })}
+              >
+                {profile.screens.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+              <label className="field inline">
+                max
+                <input
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={then.waitUntil.timeoutMs}
+                  onChange={(e) => setThen({ waitUntil: { ...then.waitUntil, timeoutMs: Math.max(0, Number(e.target.value) || 0) } })}
+                />
+                ms
+              </label>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="block">
+        <span className="eyebrow">Limits</span>
+        <label className="field inline">
+          Run at most every
+          <input
+            type="number"
+            min={0}
+            value={rule.cooldownMs / 1000}
+            onChange={(e) => update((r) => ({ ...r, cooldownMs: Math.max(0, Math.round((Number(e.target.value) || 0) * 1000)) }))}
+          />
+          seconds
+        </label>
+      </div>
+
+      <TestBench
+        snapshots={props.snapshots}
+        current={props.snapId}
+        onSnap={props.onSnap}
+        verdict={(s) => ruleVerdict(s.frame, rule, profile)}
+      />
+
+      <div className="editor-foot">
+        <button className="mini" onClick={() => navigator.clipboard?.writeText(JSON.stringify(rule, null, 2))}>Copy rule JSON</button>
+        <button className="mini danger" onClick={props.remove}>Delete rule</button>
+      </div>
+    </div>
+  );
+}
+
+function ScreenEditor(props: {
+  screenId: string;
+  profile: RuleProfile;
+  frame: Frame;
+  snapshots: Snapshot[];
+  snapId: string;
+  onSnap: (id: string) => void;
+  items: Check[];
+  focus: number | null;
+  setFocus: (i: number | null) => void;
+  setItems: (c: Check[]) => void;
+  tool: Tool;
+  setTool: (t: Tool) => void;
+  setProfile: (f: (p: RuleProfile) => RuleProfile) => void;
+  onRemoved: () => void;
+}) {
+  const { profile, screenId, setProfile } = props;
+  const screen = profile.screens.find((s) => s.id === screenId)!;
+  const users = profile.rules.filter((r) => r.screen === screenId);
+  const on = props.items.length > 0 && evaluate(props.frame, screen.check, profile).passed;
+  return (
+    <div className="editor">
+      <div className="editor-head">
+        <input
+          className="name-input"
+          value={screen.name}
+          onChange={(e) => setProfile((p) => ({ ...p, screens: p.screens.map((s) => (s.id === screenId ? { ...s, name: e.target.value } : s)) }))}
+        />
+      </div>
+      <div className={"result " + (on ? "match" : "miss")}>{on ? "✓ This screen is showing on the snapshot." : "✗ Not showing on this snapshot."}</div>
+      <div className="block">
+        <span className="eyebrow">Showing when all of these match</span>
+        <CheckList {...props} exclude={screenId} />
+      </div>
+      <TestBench
+        snapshots={props.snapshots}
+        current={props.snapId}
+        onSnap={props.onSnap}
+        verdict={(s) => screenVerdict(s.frame, screen, profile)}
+      />
+      <div className="block">
+        <span className="eyebrow">Used by</span>
+        <div className="faint">{users.length ? users.map((r) => r.name).join(", ") : "No rules yet"}</div>
+      </div>
+      <div className="editor-foot">
+        <button
+          className="mini danger"
+          disabled={users.length > 0}
+          title={users.length ? "Rules still use this screen" : ""}
+          onClick={() => {
+            setProfile((p) => ({ ...p, screens: p.screens.filter((s) => s.id !== screenId) }));
+            props.onRemoved();
+          }}
+        >
+          Delete screen
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function TestBench(props: { snapshots: Snapshot[]; current: string; onSnap: (id: string) => void; verdict: (s: Snapshot) => { ok: boolean; text: string } }) {
+  return (
+    <div className="block">
+      <span className="eyebrow">Test on every snapshot</span>
+      <ul className="bench">
+        {props.snapshots.map((s) => {
+          const v = props.verdict(s);
+          return (
+            <li key={s.id}>
+              <button className={"bench-row" + (s.id === props.current ? " active" : "")} onClick={() => props.onSnap(s.id)}>
+                <span className={"verdict " + (v.ok ? "pass" : "fail")}>{v.ok ? "✓" : "✗"}</span>
+                <span>{s.name}</span>
+                <span className="faint">{v.text}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function JsonDialog({ profile, onClose, onApply }: { profile: RuleProfile; onClose: () => void; onApply: (p: RuleProfile) => void }) {
+  const [text, setText] = useState(() => JSON.stringify(profile, null, 2));
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="dialog-back" onClick={onClose}>
+      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+        <div className="section-head">
+          <span className="eyebrow">Profile JSON · same format the Rust engine loads</span>
+          <button className="icon-btn" onClick={onClose}>✕</button>
+        </div>
+        <textarea spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} />
+        {error && <div className="sample-error">{error}</div>}
+        <div className="row end">
+          <button className="chip-btn" onClick={() => navigator.clipboard?.writeText(text)}>Copy</button>
+          <button
+            className="chip-btn on"
+            onClick={() => {
+              try {
+                const p = JSON.parse(text) as RuleProfile;
+                if (!Array.isArray(p.rules) || !Array.isArray(p.screens)) throw new Error("Needs rules and screens lists");
+                onApply(p);
+                onClose();
+              } catch (e) {
+                setError(String(e));
+              }
+            }}
+          >
+            Apply
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Switch({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      role="switch"
+      aria-checked={on}
+      className={"switch" + (on ? " on" : "")}
+      title={on ? "Enabled" : "Disabled"}
+      onClick={(e) => {
+        e.stopPropagation();
+        onChange(!on);
+      }}
+    >
+      <span />
+    </button>
+  );
+}
+
+function fmtMs(ms: number) {
+  return ms >= 60000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / 1000)} s`;
+}
+
+const svg = { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+const PipetteIcon = () => (<svg {...svg}><path d="m2 22 1-1h3l9-9" /><path d="M3 21v-3l9-9" /><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" /></svg>);
+const RegionIcon = () => (<svg {...svg}><rect x="4" y="4" width="16" height="16" rx="2" strokeDasharray="3 3" /></svg>);
+const TargetIcon = () => (<svg {...svg}><circle cx="12" cy="12" r="7" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg>);
