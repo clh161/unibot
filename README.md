@@ -126,6 +126,22 @@ app/ui/                   React panel and rule editor
 - Minimized or hidden windows and a locked Mac are not supported.
 - Screen checks target 50 ms and every click has a 50 ms minimum cooldown, but capture can take longer, so this is a target and not a guaranteed rate.
 
+## Roadmap 🗺️
+
+Planned, in no fixed order. Ideas and pull requests are welcome.
+
+**🧩 Rules**
+- [ ] 🤖 MCP server, so an AI agent can build and fix rules from a snapshot
+- [ ] 🔁 Actions beyond a single click: drag and swipe, long-press, key presses and click sequences
+- [ ] 🖼️ Image or template matching alongside pixel checks, for buttons that move around
+- [ ] 🧠 Screens and state: wait-until, counters and simple variables (for example "every 30 minutes")
+- [ ] 📦 Import and export a profile as a single file to share
+
+**🚚 Install and updates**
+- [ ] 📦 GitHub Releases with a signed and notarized `.dmg`, built by CI from a tag
+- [ ] 🍺 Homebrew cask (`brew install --cask unibot`)
+- [ ] 🔄 Automatic in-app updates
+
 ## Development
 
 ```sh
