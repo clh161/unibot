@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn running_bot_picks_up_rules_saved_while_it_runs() {
         use image::{Rgba, RgbaImage};
-        let dir = std::env::temp_dir().join(format!("unibot-live-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("unibot-live-reload-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = RuleStore::new(&dir);
         let rule = |id: &str, rgb: [u8; 3]| {

@@ -32,11 +32,6 @@ impl PanelGame {
             .collect()
     }
 
-    /// The first listed profile, or none when there are no profiles.
-    pub fn first() -> Self {
-        Self::all().into_iter().next().unwrap_or_default()
-    }
-
     /// Stable name used on the command line and in saved preferences.
     pub fn key(self) -> &'static str {
         match self {

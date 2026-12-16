@@ -2,6 +2,7 @@
 //! the Rules tab and the bot loop read the same rules.
 //!
 //! ```text
+//! <root>/settings.json                (panel preferences, e.g. last profile)
 //! <root>/rules/<profile>.json
 //! <root>/snapshots/<profile>/<id>.png   (full-resolution window capture)
 //! <root>/snapshots/<profile>/<id>.json  (name and window size in points)
@@ -16,6 +17,29 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug)]
 pub struct RuleStore {
     root: PathBuf,
+}
+
+/// Panel preferences in `<root>/settings.json`. Unknown or missing fields
+/// fall back to their defaults, so new preferences can be added freely.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PanelSettings {
+    /// Key of the profile selected when the panel last changed profile.
+    pub last_profile: Option<String>,
+}
+
+/// The profile to open on launch: the one asked for on the command line,
+/// else the one selected last time, else the first listed. Keys that no
+/// longer name a profile (it was deleted) are skipped.
+pub fn start_profile<'a>(
+    requested: Option<&str>,
+    saved: Option<&str>,
+    keys: &[&'a str],
+) -> Option<&'a str> {
+    let find = |want: Option<&str>| keys.iter().copied().find(|key| Some(*key) == want);
+    find(requested)
+        .or_else(|| find(saved))
+        .or_else(|| keys.first().copied())
 }
 
 /// A profile the user made in the panel: a name, the app whose window it
@@ -103,6 +127,34 @@ impl RuleStore {
 
     fn profiles_path(&self) -> PathBuf {
         self.root.join("profiles.json")
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
+
+    /// Panel preferences kept between launches. A missing or unreadable
+    /// file gives the defaults, so a bad file never stops the panel opening.
+    pub fn settings(&self) -> PanelSettings {
+        fs::read(self.settings_path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, settings: &PanelSettings) -> Result<()> {
+        write_atomic(&self.settings_path(), &serde_json::to_vec_pretty(settings)?)
+    }
+
+    /// Remember the selected profile for the next launch. `None` clears it.
+    pub fn save_last_profile(&self, key: Option<&str>) -> Result<()> {
+        let mut settings = self.settings();
+        let key = key.filter(|key| !key.is_empty()).map(str::to_string);
+        if settings.last_profile == key {
+            return Ok(());
+        }
+        settings.last_profile = key;
+        self.save_settings(&settings)
     }
 
     /// The user's profiles. Before any are saved, every existing rule file

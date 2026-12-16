@@ -12,7 +12,9 @@ mod store;
 pub use eval::{FrameEvaluator, Outcome};
 pub use live::{LiveRules, rules_status, runnable};
 pub use model::{After, Check, Rule, RuleAction, RuleProfile, Screen, Target};
-pub use store::{CustomProfile, RuleStore, SnapshotMeta, profile_key};
+pub use store::{
+    CustomProfile, PanelSettings, RuleStore, SnapshotMeta, profile_key, start_profile,
+};
 
 use std::collections::HashMap;
 use std::time::Duration;
