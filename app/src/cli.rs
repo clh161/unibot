@@ -119,6 +119,16 @@ pub enum Command {
         #[arg(long, default_value = "outputs/capture.png")]
         output: PathBuf,
     },
+    /// Time window screenshots of different sizes for a profile's window
+    /// (full window, the area its rules check, 100×100, 2×2); never clicks.
+    BenchCapture {
+        /// Profile key, as in `rules/<key>.json`.
+        #[arg(long)]
+        profile: String,
+        /// Screenshots per size.
+        #[arg(long, default_value_t = 100)]
+        samples: usize,
+    },
 }
 
 /// The default floor between screen checks. A check itself takes about

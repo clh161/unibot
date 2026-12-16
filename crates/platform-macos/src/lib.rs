@@ -13,7 +13,7 @@ mod vision;
 #[cfg(target_os = "macos")]
 pub use macos::{
     Capture, Desktop, accessibility_allowed, escape_pressed, request_accessibility,
-    request_screen_recording, screen_recording_allowed,
+    request_screen_recording, screen_recording_allowed, screenshot_area,
 };
 #[cfg(target_os = "macos")]
 pub use vision::recognize;

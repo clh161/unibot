@@ -1,3 +1,4 @@
+mod bench;
 mod cli;
 mod control;
 mod custom;
@@ -35,6 +36,7 @@ fn main() -> Result<()> {
                 &json!({"window": capture.window, "image": output, "width": capture.image.width(), "height": capture.image.height()}),
             )?;
         }
+        Command::BenchCapture { profile, samples } => bench::run(&profile, samples)?,
     }
     Ok(())
 }
