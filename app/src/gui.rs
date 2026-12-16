@@ -25,7 +25,9 @@ use unibot_platform_macos::{
     Desktop, accessibility_allowed, request_accessibility, request_screen_recording,
     screen_recording_allowed,
 };
-use unibot_rules::{LiveRules, RuleStore, SnapshotMeta, rules_status, start_profile};
+use unibot_rules::{
+    LiveRules, PanelSettings, RuleStore, SnapshotMeta, rules_status, start_profile,
+};
 /// Where builds before `settings.json` remembered the last profile.
 const LEGACY_PROFILE_DEFAULTS_KEY: &str = "UnibotProfile";
 
@@ -254,6 +256,10 @@ fn relaunch(app: tauri::AppHandle, state: State<'_, PanelState>) -> Result<(), S
         return Err("Pause the bot before restarting Unibot.".into());
     }
     state.control.stop();
+    {
+        use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+        let _ = app.save_window_state(StateFlags::all());
+    }
     app.restart()
 }
 
@@ -325,7 +331,12 @@ fn delete_profile(state: State<'_, PanelState>, key: String) -> Result<(), Strin
         }
         save_profile(next);
     }
-    custom::delete(&store()?, &key).map_err(|e| format!("{e:#}"))
+    let store = store()?;
+    custom::delete(&store, &key).map_err(|e| format!("{e:#}"))?;
+    if let Err(error) = store.forget_profile(&key) {
+        eprintln!("Cannot forget deleted profile's settings: {error:#}");
+    }
+    Ok(())
 }
 
 fn panel_game(key: &str) -> Result<PanelGame, String> {
@@ -447,6 +458,45 @@ async fn snapshot_delete(key: String, id: String) -> Result<(), String> {
             .map_err(|error| format!("{error:#}"))
     })
     .await
+}
+
+/// Panel choices kept between launches (last tab, snapshot per profile).
+#[tauri::command]
+fn panel_settings() -> Result<PanelSettings, String> {
+    Ok(store()?.settings())
+}
+
+#[tauri::command]
+fn save_tab(tab: String) -> Result<(), String> {
+    store()?
+        .save_last_tab(&tab)
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// Remember the snapshot shown in a profile's Rules tab (`None` forgets it).
+#[tauri::command]
+fn save_snapshot_choice(key: String, id: Option<String>) -> Result<(), String> {
+    let game = panel_game(&key)?;
+    store()?
+        .save_snapshot_choice(game.key(), id.as_deref())
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// The window-state plugin only writes the panel's size and position on a
+/// clean exit, so a restart, Ctrl-C or killed process forgot them. Write
+/// them shortly after the user stops moving or resizing the window.
+fn save_window_soon(app: &tauri::AppHandle) {
+    use std::sync::atomic::AtomicU64;
+    use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+    static LATEST: AtomicU64 = AtomicU64::new(0);
+    let mine = LATEST.fetch_add(1, Ordering::AcqRel) + 1;
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        if LATEST.load(Ordering::Acquire) == mine {
+            let _ = app.save_window_state(StateFlags::all());
+        }
+    });
 }
 
 fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -578,13 +628,17 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
                 menu_control.stop();
             }
         })
-        .on_window_event(move |_, event| {
+        .on_window_event(move |window, event| match event {
             // Closing stops the bot first; the app exits once the worker has
             // released any mouse press (see the watcher below).
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 close_control.stop();
             }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                save_window_soon(window.app_handle());
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             panel_view,
@@ -601,7 +655,10 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
             rules_save,
             snapshot_list,
             snapshot_capture,
-            snapshot_delete
+            snapshot_delete,
+            panel_settings,
+            save_tab,
+            save_snapshot_choice
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

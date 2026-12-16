@@ -2,7 +2,7 @@
 //! the Rules tab and the bot loop read the same rules.
 //!
 //! ```text
-//! <root>/settings.json                (panel preferences, e.g. last profile)
+//! <root>/settings.json                (last profile, tab, snapshot per profile)
 //! <root>/rules/<profile>.json
 //! <root>/snapshots/<profile>/<id>.png   (full-resolution window capture)
 //! <root>/snapshots/<profile>/<id>.json  (name and window size in points)
@@ -11,8 +11,10 @@ use crate::RuleProfile;
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 #[derive(Clone, Debug)]
 pub struct RuleStore {
@@ -26,6 +28,10 @@ pub struct RuleStore {
 pub struct PanelSettings {
     /// Key of the profile selected when the panel last changed profile.
     pub last_profile: Option<String>,
+    /// The panel tab open last ("control" or "rules").
+    pub last_tab: Option<String>,
+    /// The snapshot last shown in the Rules tab, by profile key.
+    pub snapshots: BTreeMap<String, String>,
 }
 
 /// The profile to open on launch: the one asked for on the command line,
@@ -146,15 +152,56 @@ impl RuleStore {
         write_atomic(&self.settings_path(), &serde_json::to_vec_pretty(settings)?)
     }
 
-    /// Remember the selected profile for the next launch. `None` clears it.
-    pub fn save_last_profile(&self, key: Option<&str>) -> Result<()> {
-        let mut settings = self.settings();
-        let key = key.filter(|key| !key.is_empty()).map(str::to_string);
-        if settings.last_profile == key {
+    /// Change the saved settings: read, edit, write back. Writes from
+    /// different threads of one process do not lose each other's change.
+    pub fn update_settings(&self, edit: impl FnOnce(&mut PanelSettings)) -> Result<()> {
+        static WRITING: Mutex<()> = Mutex::new(());
+        let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let before = self.settings();
+        let mut after = before.clone();
+        edit(&mut after);
+        if after == before {
             return Ok(());
         }
-        settings.last_profile = key;
-        self.save_settings(&settings)
+        self.save_settings(&after)
+    }
+
+    /// Remember the selected profile for the next launch. `None` clears it.
+    pub fn save_last_profile(&self, key: Option<&str>) -> Result<()> {
+        let key = key.filter(|key| !key.is_empty()).map(str::to_string);
+        self.update_settings(|settings| settings.last_profile = key)
+    }
+
+    /// Remember the open panel tab for the next launch.
+    pub fn save_last_tab(&self, tab: &str) -> Result<()> {
+        ensure!(matches!(tab, "control" | "rules"), "Unknown tab `{tab}`");
+        self.update_settings(|settings| settings.last_tab = Some(tab.into()))
+    }
+
+    /// Remember the snapshot shown in a profile's Rules tab. `None` forgets it.
+    pub fn save_snapshot_choice(&self, key: &str, snapshot: Option<&str>) -> Result<()> {
+        check_name(key)?;
+        if let Some(id) = snapshot {
+            check_name(id)?;
+        }
+        self.update_settings(|settings| match snapshot {
+            Some(id) => {
+                settings.snapshots.insert(key.into(), id.into());
+            }
+            None => {
+                settings.snapshots.remove(key);
+            }
+        })
+    }
+
+    /// Drop everything remembered about a deleted profile.
+    pub fn forget_profile(&self, key: &str) -> Result<()> {
+        self.update_settings(|settings| {
+            settings.snapshots.remove(key);
+            if settings.last_profile.as_deref() == Some(key) {
+                settings.last_profile = None;
+            }
+        })
     }
 
     /// The user's profiles. Before any are saved, every existing rule file

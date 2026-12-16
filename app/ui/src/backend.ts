@@ -56,8 +56,20 @@ export interface SnapshotInfo {
   url: string;
 }
 
+/** Panel choices kept between launches. */
+export interface PanelSettings {
+  lastProfile: string | null;
+  lastTab: string | null;
+  /** The snapshot last shown in the Rules tab, by profile key. */
+  snapshots: Record<string, string>;
+}
+
 export interface Backend {
   view(): Promise<PanelView>;
+  settings(): Promise<PanelSettings>;
+  saveTab(tab: "control" | "rules"): Promise<void>;
+  /** Remember the snapshot shown in a profile's Rules tab (null forgets it). */
+  saveSnapshotChoice(key: string, id: string | null): Promise<void>;
   run(): Promise<void>;
   pause(): Promise<void>;
   selectProfile(key: string): Promise<boolean>;
@@ -85,6 +97,9 @@ const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 
 const tauriBackend: Backend = {
   view: () => invoke<PanelView>("panel_view"),
+  settings: () => invoke<PanelSettings>("panel_settings"),
+  saveTab: (tab) => invoke("save_tab", { tab }),
+  saveSnapshotChoice: (key, id) => invoke("save_snapshot_choice", { key, id }),
   run: () => invoke("run_bot"),
   pause: () => invoke("pause_bot"),
   selectProfile: (key) => invoke<boolean>("select_profile", { key }),
@@ -148,9 +163,34 @@ export function mockBackend(): Backend {
     log.unshift({ atMs: Date.now(), kind, text });
     log.length = Math.min(log.length, 50);
   };
+  // Panel choices persist in localStorage, like settings.json in the app.
+  const SETTINGS = "unibot.settings.v1";
+  const loadSettings = (): PanelSettings => ({
+    lastProfile: null,
+    lastTab: null,
+    snapshots: {},
+    ...(JSON.parse(localStorage.getItem(SETTINGS) ?? "{}") as Partial<PanelSettings>),
+  });
+  const editSettings = (edit: (s: PanelSettings) => void) => {
+    const s = loadSettings();
+    edit(s);
+    localStorage.setItem(SETTINGS, JSON.stringify(s));
+  };
   const t0 = Date.now();
   const elapsed = () => accumulated + (running ? (Date.now() - resumedAt) / 1000 : 0);
   return {
+    async settings() {
+      return loadSettings();
+    },
+    async saveTab(tab) {
+      editSettings((s) => (s.lastTab = tab));
+    },
+    async saveSnapshotChoice(key, id) {
+      editSettings((s) => {
+        if (id) s.snapshots[key] = id;
+        else delete s.snapshots[key];
+      });
+    },
     async view() {
       const t = (Date.now() - t0) / 1000;
       if (running) detail = activity[Math.floor(t / 2.5) % activity.length];
@@ -241,6 +281,7 @@ export function mockBackend(): Backend {
       profiles.splice(i, 1);
       localStorage.removeItem(`unibot.rules.${key}.v1`);
       delete captures[key];
+      editSettings((s) => delete s.snapshots[key]);
       if (profile === key) {
         profile = profiles[0]?.key ?? "";
         detail = ready(profile);

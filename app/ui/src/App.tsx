@@ -4,6 +4,9 @@ import RulesView from "./rules/RulesView";
 
 type Tab = "control" | "rules";
 
+/** The Control tab's default width (tauri.conf.json). */
+const CONTROL_WIDTH = 460;
+
 /** The Rules tab needs room for the snapshot: widen the native window while it is open. */
 async function fitWindow(tab: Tab) {
   if (isMock) return;
@@ -21,6 +24,9 @@ async function fitWindow(tab: Tab) {
         const [w, h] = JSON.parse(saved) as [number, number];
         sessionStorage.removeItem("unibot.controlSize");
         await win.setSize(new LogicalSize(w, h));
+      } else if (size.width >= 1100) {
+        // Opened wide on the Rules tab last launch: go back to the panel width.
+        await win.setSize(new LogicalSize(CONTROL_WIDTH, size.height));
       }
     }
   } catch {
@@ -504,10 +510,25 @@ export default function App() {
   const { view, error, refresh } = usePanel();
   const [tab, setTab] = useState<Tab>(() => (new URLSearchParams(location.search).has("rules") ? "rules" : "control"));
   const [dialog, setDialog] = useState<{ edit?: Profile } | null>(null);
+  const picked = useRef(false);
   const pickTab = (t: Tab) => {
+    picked.current = true;
     setTab(t);
     fitWindow(t);
+    backend.saveTab(t).catch(() => {});
   };
+  // Reopen the tab that was open last time, unless the user already picked one.
+  useEffect(() => {
+    if (new URLSearchParams(location.search).has("rules")) return;
+    backend
+      .settings()
+      .then((s) => {
+        if (picked.current || (s.lastTab !== "rules" && s.lastTab !== "control")) return;
+        setTab(s.lastTab);
+        fitWindow(s.lastTab);
+      })
+      .catch(() => {});
+  }, []);
   const act = useCallback(
     async (f: () => Promise<unknown>) => {
       await f();

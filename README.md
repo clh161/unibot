@@ -43,7 +43,8 @@ The panel shows which permission is missing and opens the right System Settings 
 | What | Where |
 |---|---|
 | Profiles | `~/Library/Application Support/Unibot/profiles.json` |
-| Preferences (last profile) | `~/Library/Application Support/Unibot/settings.json` |
+| Preferences (last profile, tab, snapshot per profile) | `~/Library/Application Support/Unibot/settings.json` |
+| Window size and position | `~/Library/Application Support/dev.unibot.control-panel/.window-state.json` |
 | Rules | `…/Unibot/rules/<profile>.json` |
 | Snapshots | `…/Unibot/snapshots/<profile>/` |
 

@@ -81,7 +81,12 @@ function Editor({ owner, initial }: { owner: Profile; initial: RuleProfile }) {
     return list.length ? list : [blankSnapshot()];
   }, [samples, captured]);
   const [profile, setProfile] = useState<RuleProfile>(initial);
-  const [snapId, setSnapId] = useState(demo ? "bounty" : "");
+  const [snapId, setSnapIdState] = useState(demo ? "bounty" : "");
+  /** Show a snapshot and remember it for this profile's next visit. */
+  const setSnapId = (id: string) => {
+    setSnapIdState(id);
+    if (!demo) backend.saveSnapshotChoice(profileKey, id || null).catch(() => {});
+  };
   const [save, setSave] = useState<{ error?: string; skipped: string[] }>({ skipped: [] });
   const reset = useArm();
   const [sel, setSel] = useState<Sel>({ kind: "rule", id: initial.rules[0]?.id ?? "" });
@@ -107,13 +112,20 @@ function Editor({ owner, initial }: { owner: Profile; initial: RuleProfile }) {
 
   useEffect(() => {
     let live = true;
+    const remembered = backend
+      .settings()
+      .then((s) => s.snapshots[profileKey] ?? null)
+      .catch(() => null);
     backend
       .listSnapshots(profileKey)
       .then((list) => Promise.all(list.map(decodeSnapshot)))
-      .then((list) => {
+      .then(async (list) => {
+        const saved = await remembered;
         if (!live) return;
         setCaptured(list);
-        if (list.length) setSnapId((cur) => cur || list[list.length - 1].id);
+        // The snapshot shown last time, else the newest one.
+        const pick = list.find((s) => s.id === saved) ?? list[list.length - 1];
+        if (pick) setSnapIdState((cur) => cur || pick.id);
       })
       .catch((e) => live && setSnapError(String(e)));
     return () => {
