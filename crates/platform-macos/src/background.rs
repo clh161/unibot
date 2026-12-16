@@ -101,7 +101,10 @@ pub(crate) fn focus_without_raise(pid: i32, window_id: u32) -> Result<()> {
     };
     let mut psn = ProcessSerialNumber::default();
     let status = unsafe { process_for_pid(pid, &mut psn) };
-    ensure!(status == 0, "Could not find the Mirroring process ({status})");
+    ensure!(
+        status == 0,
+        "Could not find the Mirroring process ({status})"
+    );
     // Window focus record: length 0xf8, kind 0x0d, window id at 0x3c,
     // 0x01 at 0x8a means "gained focus".
     let mut record = [0u8; 0xf8];
@@ -110,7 +113,10 @@ pub(crate) fn focus_without_raise(pid: i32, window_id: u32) -> Result<()> {
     record[0x3c..0x40].copy_from_slice(&window_id.to_ne_bytes());
     record[0x8a] = 0x01;
     let status = unsafe { post(&psn, record.as_ptr()) };
-    ensure!(status == 0, "Could not focus the Mirroring window ({status})");
+    ensure!(
+        status == 0,
+        "Could not focus the Mirroring window ({status})"
+    );
     Ok(())
 }
 
