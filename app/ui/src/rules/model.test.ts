@@ -10,6 +10,8 @@ import {
   explainRule,
   hex,
   newRule,
+  parseHex,
+  withColor,
   ruleVerdict,
   screenVerdict,
   starterProfile,
@@ -360,5 +362,24 @@ describe("editing helpers", () => {
     // A fresh copy each time, so Reset cannot be changed by earlier edits.
     first.rules.push(newRule(first));
     expect(starterProfile({ title: "My game" }).rules).toEqual([]);
+  });
+});
+
+describe("check colours", () => {
+  it("parses hex with or without # and in short form", () => {
+    expect(parseHex("#383941")).toEqual([0x38, 0x39, 0x41]);
+    expect(parseHex(" c81e28 ")).toEqual([200, 30, 40]);
+    expect(parseHex("#fa0")).toEqual([255, 170, 0]);
+    expect(parseHex("#12")).toBeNull();
+    expect(parseHex("zzzzzz")).toBeNull();
+  });
+
+  it("recolours pixel and region checks, inverted ones too", () => {
+    const region = { region: { rect: { x: 0, y: 0, width: 1, height: 1 }, rgb: [1, 2, 3] as [number, number, number], tolerance: 5, minPixels: 9 } };
+    expect(withColor(region, [9, 9, 9])).toEqual({ region: { ...region.region, rgb: [9, 9, 9] } });
+    expect(withColor({ not: region }, [9, 9, 9])).toEqual({ not: { region: { ...region.region, rgb: [9, 9, 9] } } });
+    const pixel = { pixel: { point: { x: 0.5, y: 0.5 }, rgb: [1, 2, 3] as [number, number, number], tolerance: 0 } };
+    expect(withColor(pixel, [4, 5, 6])).toEqual({ pixel: { ...pixel.pixel, rgb: [4, 5, 6] } });
+    expect(withColor({ screen: { id: "s" } }, [4, 5, 6])).toEqual({ screen: { id: "s" } });
   });
 });
