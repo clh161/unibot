@@ -28,7 +28,7 @@ fn main() -> Result<()> {
         }))?,
         Command::Windows => print_json(&Desktop::windows()?)?,
         Command::Capture { window, output } => {
-            let id = watch::select_window(window)?;
+            let id = watch::select_window(Some(window))?;
             let capture = Desktop::capture(id)?;
             save_image(&capture.image, &output)?;
             print_json(
