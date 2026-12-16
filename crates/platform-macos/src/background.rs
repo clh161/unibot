@@ -56,6 +56,64 @@ fn window_location_setter() -> Result<SetWindowLocation> {
     Ok(unsafe { std::mem::transmute::<*mut libc::c_void, SetWindowLocation>(symbol) })
 }
 
+type PostEventRecord = unsafe extern "C" fn(*const ProcessSerialNumber, *const u8) -> i32;
+type ProcessForPid = unsafe extern "C" fn(i32, *mut ProcessSerialNumber) -> i32;
+
+#[repr(C)]
+#[derive(Default)]
+struct ProcessSerialNumber {
+    high: u32,
+    low: u32,
+}
+
+fn symbol(library: &std::ffi::CStr, name: &std::ffi::CStr) -> Result<*mut libc::c_void> {
+    // SAFETY: Both strings are NUL-terminated; system frameworks stay loaded.
+    let handle = unsafe { libc::dlopen(library.as_ptr(), libc::RTLD_NOW) };
+    ensure!(!handle.is_null(), "Could not load {library:?}");
+    let symbol = unsafe { libc::dlsym(handle, name.as_ptr()) };
+    ensure!(
+        !symbol.is_null(),
+        "This macOS version has no {name:?}; background clicks are unavailable"
+    );
+    Ok(symbol)
+}
+
+/// iPhone Mirroring drops mouse input unless its window believes it has
+/// focus. Tell that one window it is focused, the way WindowServer does when
+/// you click it, but without activating the app or raising the window: the
+/// app you are using stays in front and keeps the keyboard.
+pub(crate) fn focus_without_raise(pid: i32, window_id: u32) -> Result<()> {
+    let post = symbol(
+        c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
+        c"SLPSPostEventRecordTo",
+    )?;
+    let process_for_pid = symbol(
+        c"/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
+        c"GetProcessForPID",
+    )?;
+    // SAFETY: Signatures match the system declarations (GetProcessForPID is
+    // public API; SLPSPostEventRecordTo takes a PSN and a 0xf8-byte record).
+    let (post, process_for_pid) = unsafe {
+        (
+            std::mem::transmute::<*mut libc::c_void, PostEventRecord>(post),
+            std::mem::transmute::<*mut libc::c_void, ProcessForPid>(process_for_pid),
+        )
+    };
+    let mut psn = ProcessSerialNumber::default();
+    let status = unsafe { process_for_pid(pid, &mut psn) };
+    ensure!(status == 0, "Could not find the Mirroring process ({status})");
+    // Window focus record: length 0xf8, kind 0x0d, window id at 0x3c,
+    // 0x01 at 0x8a means "gained focus".
+    let mut record = [0u8; 0xf8];
+    record[0x04] = 0xf8;
+    record[0x08] = 0x0d;
+    record[0x3c..0x40].copy_from_slice(&window_id.to_ne_bytes());
+    record[0x8a] = 0x01;
+    let status = unsafe { post(&psn, record.as_ptr()) };
+    ensure!(status == 0, "Could not focus the Mirroring window ({status})");
+    Ok(())
+}
+
 pub(crate) fn click_events(window: &WindowInfo, target: Point) -> Result<ClickEvents> {
     let (x, y) = window.geometry.map(target)?;
     let position = CGPoint::new(f64::from(x), f64::from(y));
@@ -98,17 +156,9 @@ pub(crate) fn click_events(window: &WindowInfo, target: Point) -> Result<ClickEv
             ] {
                 CGEvent::set_integer_value_field(Some(&event), field, value);
             }
-            // Command is the nonactivating background-dispatch modifier on this
-            // path; it is not the unrelated NonCoalesced flag. It does not press
-            // a physical modifier key or send a shortcut to the foreground app.
-            CGEvent::set_flags(
-                Some(&event),
-                if window.focused {
-                    CGEventFlags::empty()
-                } else {
-                    CGEventFlags::MaskCommand
-                },
-            );
+            // No modifiers: the window is told it has focus first (see
+            // `focus_without_raise`), so a plain click lands as a real tap.
+            CGEvent::set_flags(Some(&event), CGEventFlags::empty());
             Ok(event)
         };
         // Construct both before posting either so a construction failure cannot
@@ -169,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn native_events_carry_window_identity_coordinates_and_background_modifier() {
+    fn native_events_carry_window_identity_coordinates_and_no_modifier() {
         let mut window = WindowInfo {
             id: 42,
             pid: 100,
@@ -203,7 +253,7 @@ mod tests {
                 42
             );
             assert_eq!(NSEvent::eventWithCGEvent(event).unwrap().windowNumber(), 42);
-            assert_eq!(CGEvent::flags(Some(event)), CGEventFlags::MaskCommand);
+            assert_eq!(CGEvent::flags(Some(event)), CGEventFlags::empty());
         }
         assert_eq!(CGEvent::r#type(Some(&down)), CGEventType::LeftMouseDown);
         assert_eq!(CGEvent::r#type(Some(&up)), CGEventType::LeftMouseUp);
