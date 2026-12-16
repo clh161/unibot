@@ -442,6 +442,11 @@ impl Desktop {
         // Revalidate after constructing both events and immediately before input.
         Self::recheck_background(capture)?;
         let pid = i32::try_from(current.pid).context("Invalid Mirroring process ID")?;
+        if !current.focused {
+            // Without this, Mirroring silently ignores clicks while another
+            // app is in front. It does not bring Mirroring forward.
+            background::focus_without_raise(pid, current.id)?;
+        }
         // Always release the same targeted window, including when Stop/Escape
         // arrives during the press. No fallible operation occurs between posts.
         background::dispatch_click_with_permit(
