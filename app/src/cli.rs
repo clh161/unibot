@@ -127,7 +127,7 @@ pub struct WatchArgs {
     pub window: Option<u32>,
     /// Execute clicks; preview only logs them.
     pub live: bool,
-    /// Send clicks directly to iPhone Mirroring without moving the pointer or focusing it.
+    /// Send clicks directly to the target window without moving the pointer or focusing it.
     pub background: bool,
     /// Keep watching until stopped, retrying capture errors without a time limit.
     pub forever: bool,

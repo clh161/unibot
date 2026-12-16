@@ -89,7 +89,7 @@ fn refuses_stale_moved_resized_or_unfocused_window_clicks() {
 }
 
 #[test]
-fn background_clicks_accept_covered_mirroring_but_still_validate_the_snapshot() {
+fn background_clicks_accept_covered_windows_but_still_validate_the_snapshot() {
     let mut old = window();
     old.focused = false;
     assert!(validate_background_click(&old, &old, Duration::from_millis(50)).is_ok());
@@ -109,7 +109,8 @@ fn background_clicks_accept_covered_mirroring_but_still_validate_the_snapshot() 
     current = old.clone();
     current.app = "Other App".into();
     assert!(validate_background_click(&old, &current, Duration::ZERO).is_err());
-    assert!(validate_background_click(&current, &current, Duration::ZERO).is_err());
+    // Any app can be clicked in the background, not only iPhone Mirroring.
+    assert!(validate_background_click(&current, &current, Duration::ZERO).is_ok());
     current = old.clone();
     current.layer = 20;
     assert!(validate_background_click(&old, &current, Duration::ZERO).is_err());
