@@ -25,23 +25,40 @@ use unibot_platform_macos::{
     Desktop, accessibility_allowed, request_accessibility, request_screen_recording,
     screen_recording_allowed,
 };
-use unibot_rules::{LiveRules, RuleStore, SnapshotMeta, rules_status};
-const PROFILE_DEFAULTS_KEY: &str = "UnibotProfile";
+use unibot_rules::{LiveRules, RuleStore, SnapshotMeta, rules_status, start_profile};
+/// Where builds before `settings.json` remembered the last profile.
+const LEGACY_PROFILE_DEFAULTS_KEY: &str = "UnibotProfile";
 
-/// The profile picked last time, saved in this app's macOS preferences.
-fn saved_profile() -> Option<PanelGame> {
-    let defaults = NSUserDefaults::standardUserDefaults();
-    let key = defaults.stringForKey(&NSString::from_str(PROFILE_DEFAULTS_KEY))?;
-    PanelGame::from_key(&key.to_string())
+/// The profile picked last time, from `settings.json` beside the profiles
+/// (or, once, from the old macOS preferences key).
+fn saved_profile_key() -> Option<String> {
+    let saved = store().ok().and_then(|store| store.settings().last_profile);
+    saved.or_else(|| {
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let key = defaults.stringForKey(&NSString::from_str(LEGACY_PROFILE_DEFAULTS_KEY))?;
+        Some(key.to_string())
+    })
 }
 
+/// Remember the selected profile so the next launch opens on it.
 fn save_profile(game: PanelGame) {
-    let defaults = NSUserDefaults::standardUserDefaults();
-    let value = NSString::from_str(game.key());
-    // SAFETY: An NSString is a valid property-list value for user defaults.
-    unsafe {
-        defaults.setObject_forKey(Some(&value), &NSString::from_str(PROFILE_DEFAULTS_KEY));
+    let saved = store().and_then(|store| {
+        store
+            .save_last_profile(Some(game.key()))
+            .map_err(|error| format!("{error:#}"))
+    });
+    if let Err(error) = saved {
+        eprintln!("Cannot remember the selected profile: {error}");
     }
+}
+
+/// The profile to open on launch: `--profile`, else the last one selected,
+/// else the first. A deleted profile falls back to the first one.
+fn launch_profile(requested: Option<&str>, saved: Option<&str>) -> PanelGame {
+    let keys: Vec<&'static str> = PanelGame::all().iter().map(|game| game.key()).collect();
+    start_profile(requested, saved, &keys)
+        .and_then(PanelGame::from_key)
+        .unwrap_or_default()
 }
 
 fn enter_app_bundle() -> Result<()> {
@@ -471,12 +488,12 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
     if let Err(error) = RuleStore::default_location().and_then(|store| custom::load(&store)) {
         eprintln!("Cannot load saved profiles: {error:#}");
     }
-    let game = profile
-        .as_deref()
-        .and_then(PanelGame::from_key)
-        .or_else(saved_profile)
-        .unwrap_or_else(PanelGame::first);
-    save_profile(game);
+    let game = launch_profile(profile.as_deref(), saved_profile_key().as_deref());
+    // Keep the choice only when there is one: if profiles.json could not be
+    // read, the saved profile stays for a launch where it can.
+    if game != PanelGame::None {
+        save_profile(game);
+    }
     let control = Arc::new(RunControl::new(false));
     control.select(game);
     control.fail(game.ready_message());
@@ -656,6 +673,30 @@ mod tests {
             finished: Arc::new(AtomicBool::new(false)),
             preview,
         }
+    }
+
+    #[test]
+    fn launch_reopens_the_last_profile_and_survives_its_deletion() {
+        let _lock = crate::custom::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("unibot-launch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = RuleStore::new(&dir);
+        custom::load(&store).unwrap();
+        let farm = custom::create(&store, "Farm", "Safari").unwrap();
+        let first = PanelGame::Custom("my-game");
+
+        assert_eq!(launch_profile(None, Some(farm)), PanelGame::Custom(farm));
+        assert_eq!(launch_profile(Some("my-game"), Some(farm)), first);
+        assert_eq!(launch_profile(None, None), first);
+
+        custom::delete(&store, farm).unwrap();
+        assert_eq!(launch_profile(None, Some(farm)), first);
+
+        custom::delete(&store, "my-game").unwrap();
+        assert_eq!(launch_profile(None, Some("my-game")), PanelGame::None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
