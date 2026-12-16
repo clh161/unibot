@@ -267,7 +267,7 @@ export function newRule(profile: RuleProfile): Rule {
     screen: null,
     when: { all: [] },
     do: { click: { target: { fixed: { x: 0.5, y: 0.5 } } } },
-    then: { wait: { ms: 1000 } },
+    then: { wait: { ms: 0 } },
     cooldownMs: 0,
   };
 }

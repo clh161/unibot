@@ -344,12 +344,13 @@ describe("editing helpers", () => {
     expect(uid("rule", ["rule-1", "rule-2", "rule-4"])).toBe("rule-3");
   });
 
-  it("adds a new rule that is enabled, empty and clicks the centre", () => {
+  it("adds a new rule that is enabled, empty, clicks the centre and waits 0 ms", () => {
     const p = profileWith([rule("rule-1", { all: [] })]);
     const r = newRule(p);
     expect(r.id).toBe("rule-2");
     expect(r).toMatchObject({ enabled: true, screen: null, when: { all: [] }, cooldownMs: 0 });
     expect(r.do.click.target).toEqual({ fixed: { x: 0.5, y: 0.5 } });
+    expect(r.then).toEqual({ wait: { ms: 0 } });
     expect(evaluateRule(frameOf(BLUE), r, p).status).toBe("no-match");
   });
 
