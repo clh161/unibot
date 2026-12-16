@@ -457,20 +457,25 @@ function PermissionCard({ kind, onOpen, onRelaunch }: { kind: Permission; onOpen
   );
 }
 
-function Controls({ view, onRun, onPause }: { view: PanelView; onRun: () => void; onPause: () => void }) {
+/** Run and Pause as icon buttons in the header, so both tabs can use them. */
+function RunButtons({ view, onRun, onPause }: { view: PanelView; onRun: () => void; onPause: () => void }) {
   const blocked = missingPermissions(view).length > 0;
+  const runHint = blocked
+    ? "Allow the missing permission on the Control tab first"
+    : view.state === "running"
+      ? "Running"
+      : view.canRun
+        ? "Run"
+        : view.profiles.length
+          ? "Cannot run right now"
+          : "Make a profile first";
   return (
-    <div className="controls">
-      <button
-        className="btn btn-run"
-        disabled={!view.canRun || blocked}
-        title={blocked ? "Allow the permission above first" : undefined}
-        onClick={onRun}
-      >
-        <PlayIcon /> Run
+    <div className="run-buttons">
+      <button className="icon-btn icon-run" aria-label="Run" title={runHint} disabled={!view.canRun || blocked} onClick={onRun}>
+        <PlayIcon />
       </button>
-      <button className="btn btn-pause" disabled={!view.canPause} onClick={onPause}>
-        <PauseIcon /> Pause
+      <button className="icon-btn icon-pause" aria-label="Pause" title={view.canPause ? "Pause" : "Not running"} disabled={!view.canPause} onClick={onPause}>
+        <PauseIcon />
       </button>
     </div>
   );
@@ -525,9 +530,12 @@ export default function App() {
           <button className={tab === "control" ? "on" : ""} onClick={() => pickTab("control")}>Control</button>
           <button className={tab === "rules" ? "on" : ""} onClick={() => pickTab("rules")}>Rules</button>
         </nav>
-        <span className={"mode " + (view.preview ? "mode-preview" : "mode-live")}>
-          {view.preview ? "Preview · no clicks" : "Live"}
-        </span>
+        <div className="top-actions">
+          <RunButtons view={view} onRun={() => act(() => backend.run())} onPause={() => act(() => backend.pause())} />
+          <span className={"mode " + (view.preview ? "mode-preview" : "mode-live")} title={view.preview ? "Preview: no clicks are sent" : undefined}>
+            {view.preview ? <>Preview<span className="mode-more"> · no clicks</span></> : "Live"}
+          </span>
+        </div>
       </header>
 
       {tab === "rules" ? (
@@ -573,7 +581,6 @@ export default function App() {
               }}
             />
             <StatusCard view={view} />
-            <Controls view={view} onRun={() => act(() => backend.run())} onPause={() => act(() => backend.pause())} />
             {isMock && <div className="mock-note">Browser preview · simulated data</div>}
           </div>
           <ActivityCard view={view} />
