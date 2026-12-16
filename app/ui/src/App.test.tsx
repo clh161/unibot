@@ -135,6 +135,23 @@ describe("profiles", () => {
     expect(screen.getByText(/Make a profile first/)).toBeTruthy();
   });
 
+  it("reopens on the tab that was open last time", async () => {
+    await openApp("?empty");
+    fireEvent.click(screen.getByRole("button", { name: "Rules" }));
+    cleanup();
+    // The profile menu lives on the Control tab, so wait for the Rules tab instead.
+    window.history.replaceState(null, "", "/?empty");
+    vi.resetModules();
+    const { default: App } = await import("./App");
+    render(<App />);
+    await waitFor(() => expect(screen.getByText(/Make a profile first/)).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Control" }));
+    cleanup();
+    await openApp("?empty");
+    expect(screen.queryByText(/Make a profile first/)).toBeNull();
+  });
+
   it("locks the profile menu while running", async () => {
     await openApp("?running");
     await waitFor(() => expect(trigger().disabled).toBe(true));
@@ -194,6 +211,18 @@ describe("simulated backend", () => {
     await b.pause();
     expect(await b.selectProfile("sample-idle-game")).toBe(true);
     expect((await b.view()).profile).toBe("sample-idle-game");
+  });
+
+  it("remembers the snapshot picked per profile until the profile is deleted", async () => {
+    const b = await fresh();
+    await b.saveSnapshotChoice("my-game", "snap-2");
+    await b.saveSnapshotChoice("sample-idle-game", "snap-7");
+    // A later launch reads the same choices.
+    expect((await (await fresh()).settings()).snapshots).toEqual({ "my-game": "snap-2", "sample-idle-game": "snap-7" });
+
+    await b.saveSnapshotChoice("sample-idle-game", null);
+    await b.deleteProfile("my-game");
+    expect((await b.settings()).snapshots).toEqual({});
   });
 
   it("starts a new profile's rules empty and keeps what is saved", async () => {

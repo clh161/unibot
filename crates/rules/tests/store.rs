@@ -361,3 +361,30 @@ fn launch_opens_the_last_profile_or_falls_back() {
     assert_eq!(start_profile(None, None, &keys), Some("my-game"));
     assert_eq!(start_profile(None, Some("farm"), &[]), None);
 }
+
+#[test]
+fn tab_and_snapshot_choices_are_remembered_and_forgotten_with_the_profile() {
+    let (store, dir) = temp_store("prefs");
+    store.save_last_profile(Some("farm")).unwrap();
+    store.save_last_tab("rules").unwrap();
+    assert!(store.save_last_tab("settings").is_err());
+    store.save_snapshot_choice("farm", Some("snap-1")).unwrap();
+    store.save_snapshot_choice("mine", Some("snap-9")).unwrap();
+    assert!(store.save_snapshot_choice("farm", Some("../x")).is_err());
+
+    let next_launch = RuleStore::new(&dir).settings();
+    assert_eq!(next_launch.last_profile.as_deref(), Some("farm"));
+    assert_eq!(next_launch.last_tab.as_deref(), Some("rules"));
+    assert_eq!(
+        next_launch.snapshots.get("farm").map(String::as_str),
+        Some("snap-1")
+    );
+
+    store.save_snapshot_choice("mine", None).unwrap();
+    store.forget_profile("farm").unwrap();
+    let settings = store.settings();
+    assert!(settings.snapshots.is_empty());
+    assert_eq!(settings.last_profile, None);
+    assert_eq!(settings.last_tab.as_deref(), Some("rules"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
