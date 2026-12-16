@@ -1,6 +1,6 @@
 use image::{Rgba, RgbaImage};
 use std::path::PathBuf;
-use unibot_rules::{RuleProfile, RuleStore};
+use unibot_rules::{PanelSettings, RuleProfile, RuleStore, start_profile};
 
 const SAMPLE: &str = include_str!("../../../profiles/sample-idle-game.json");
 
@@ -309,4 +309,55 @@ fn existing_rule_files_become_profiles_before_profiles_json_is_saved() {
         ]
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn last_profile_is_remembered_between_launches() {
+    let (store, dir) = temp_store("settings");
+    assert_eq!(store.settings(), PanelSettings::default());
+
+    store.save_last_profile(Some("farm")).unwrap();
+    // A new store on the same folder is what the next launch sees.
+    let next_launch = RuleStore::new(&dir);
+    assert_eq!(next_launch.settings().last_profile.as_deref(), Some("farm"));
+
+    store.save_last_profile(Some("")).unwrap();
+    assert_eq!(next_launch.settings().last_profile, None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn bad_or_partial_settings_files_fall_back_to_defaults() {
+    let (store, dir) = temp_store("bad-settings");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), "not json").unwrap();
+    assert_eq!(store.settings(), PanelSettings::default());
+
+    // Fields added by a newer version are ignored, missing ones defaulted.
+    std::fs::write(dir.join("settings.json"), r#"{"future": 1}"#).unwrap();
+    assert_eq!(store.settings(), PanelSettings::default());
+    store.save_last_profile(Some("farm")).unwrap();
+    assert_eq!(store.settings().last_profile.as_deref(), Some("farm"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn launch_opens_the_last_profile_or_falls_back() {
+    let keys = ["my-game", "farm", "mine"];
+    // Last selected profile wins.
+    assert_eq!(start_profile(None, Some("farm"), &keys), Some("farm"));
+    // A command-line choice beats the saved one.
+    assert_eq!(
+        start_profile(Some("mine"), Some("farm"), &keys),
+        Some("mine")
+    );
+    // A deleted (or unknown) profile falls back to the first one.
+    assert_eq!(start_profile(None, Some("deleted"), &keys), Some("my-game"));
+    assert_eq!(
+        start_profile(Some("typo"), Some("farm"), &keys),
+        Some("farm")
+    );
+    // Nothing saved: the first profile; no profiles at all: none.
+    assert_eq!(start_profile(None, None, &keys), Some("my-game"));
+    assert_eq!(start_profile(None, Some("farm"), &[]), None);
 }
