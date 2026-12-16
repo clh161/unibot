@@ -84,12 +84,12 @@ mod tests {
     }
 
     #[test]
-    fn panel_profile_runs_continuously_in_background_every_50ms() {
+    fn panel_profile_runs_continuously_in_background_every_10ms() {
         for preview in [false, true] {
             let args = cli::WatchArgs::for_panel(preview);
             assert_eq!(args.live, !preview);
             assert!(args.background && args.forever);
-            assert_eq!(args.interval_ms, 50);
+            assert_eq!(args.interval_ms, 10);
         }
     }
 

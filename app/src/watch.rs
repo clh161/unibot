@@ -222,8 +222,13 @@ fn next_frame(
     frame
 }
 
+/// Every click needs two fresh matching screenshots taken after the last
+/// click, which already takes about 40 ms. The cooldown is only a floor in
+/// case screenshots ever get much faster.
+const CLICK_COOLDOWN: Duration = Duration::from_millis(30);
+
 fn action_gate() -> ActionGate {
-    ActionGate::new(2, Duration::from_millis(50))
+    ActionGate::new(2, CLICK_COOLDOWN)
 }
 
 struct Evaluation {
@@ -283,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn clicks_can_repeat_after_50ms_with_two_fresh_matching_frames() {
+    fn clicks_can_repeat_after_30ms_with_two_fresh_matching_frames() {
         let mut gate = action_gate();
         let action = unibot_core::Action {
             id: "button".into(),
@@ -292,9 +297,12 @@ mod tests {
         assert!(!gate.consider(Some(&action), Duration::ZERO));
         assert!(gate.consider(Some(&action), Duration::from_millis(50)));
         gate.committed(Duration::from_millis(50));
-        assert!(!gate.consider(Some(&action), Duration::from_millis(98)));
-        assert!(!gate.consider(Some(&action), Duration::from_millis(99)));
-        assert!(gate.consider(Some(&action), Duration::from_millis(100)));
+        // One fresh frame is never enough, however late.
+        assert!(!gate.consider(Some(&action), Duration::from_millis(200)));
+        gate.committed(Duration::from_millis(50));
+        assert!(!gate.consider(Some(&action), Duration::from_millis(60)));
+        assert!(!gate.consider(Some(&action), Duration::from_millis(79)));
+        assert!(gate.consider(Some(&action), Duration::from_millis(80)));
     }
 
     #[test]

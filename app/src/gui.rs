@@ -555,7 +555,7 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
     let worker_finished = Arc::clone(&finished);
     let worker = thread::spawn(move || {
         let outcome = std::panic::catch_unwind(|| {
-            let args = WatchArgs::for_panel(preview);
+            let mut args = WatchArgs::for_panel(preview);
             while !worker_control.is_stopped() {
                 let Some(token) = worker_control.frame() else {
                     thread::sleep(Duration::from_millis(20));
@@ -571,6 +571,14 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
                     // Runs the rules the Rules tab saved, and picks up edits
                     // made while running.
                     PanelGame::Custom(key) => {
+                        // Read on every Run, so an edit to settings.json
+                        // applies without restarting the app.
+                        if let Ok(store) = RuleStore::default_location() {
+                            args.interval_ms = store
+                                .settings()
+                                .min_loop_interval_ms
+                                .unwrap_or(crate::cli::DEFAULT_INTERVAL_MS);
+                        }
                         let result = RuleStore::default_location()
                             .and_then(|store| LiveRules::new(store, key))
                             .and_then(|live| {
