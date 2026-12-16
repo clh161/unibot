@@ -82,10 +82,11 @@
 .snap-add > span:first-child { font-size: 22px; height: 56px; display: grid; place-items: center; }
 .snap-add:disabled { cursor: not-allowed; }
 
-.toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* One fixed-height row: the hover readout replaces the hint without moving the snapshot. */
+.toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; height: 30px; }
 .tool { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--card-border); background: var(--card); cursor: pointer; font-size: 12px; font-weight: 600; }
 .tool.on { background: var(--accent); border-color: var(--accent); color: #04121c; }
-.hover-read { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.hover-read { margin-left: auto; height: 30px; min-width: 0; overflow: hidden; white-space: nowrap; flex: 0 1 auto; display: inline-flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
 .hover-read em { font-style: normal; color: var(--faint); margin-right: 3px; }
 .faint { color: var(--faint); }
 .small { font-size: 10.5px; }
@@ -97,7 +98,17 @@
 /* Smooth scaling: captures are Retina-sized and shown smaller, where
    nearest-neighbour sampling looks jagged and soft. The loupe stays pixelated. */
 .stage img { image-rendering: auto; }
-.stage.tool-pick, .stage.tool-region, .stage.tool-target { cursor: crosshair; }
+.stage.tool-pick, .stage.tool-region, .stage.tool-target, .stage.tool-color { cursor: crosshair; }
+/* Hint for the active tool, laid over the snapshot so nothing below moves. */
+.tool-banner { position: absolute; left: 8px; right: 8px; top: 8px; z-index: 2; pointer-events: none; padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; background: rgba(4, 18, 28, 0.82); color: #e6f6ff; box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.5); }
+.swatch-btn { border: none; padding: 0; cursor: pointer; }
+.swatch-btn:hover { box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.35), 0 0 0 2px rgba(56, 189, 248, 0.6); }
+.swatch-btn.picking { box-shadow: 0 0 0 2px var(--amber); }
+.color-field { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.color-field .mini { display: inline-flex; align-items: center; gap: 4px; }
+.color-field .mini svg { width: 11px; height: 11px; }
+.hex-input { width: 82px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--card-border); background: transparent; color: inherit; text-transform: uppercase; }
+.hex-input.bad { border-color: var(--red); }
 .loupe-col { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 92px; }
 .loupe { width: 88px; height: 88px; border-radius: 10px; background: #000; box-shadow: 0 0 0 1px var(--card-border); image-rendering: pixelated; }
 .mask-key { font-size: 10.5px; color: var(--muted); text-align: center; line-height: 1.3; }
@@ -195,3 +206,4 @@ option { background: var(--bg); }
 .mini.fix:hover { filter: brightness(1.08); }
 .bench-row > span:nth-child(2) { white-space: nowrap; }
 .bench-row .faint { text-align: right; line-height: 1.3; }
+.row .field.inline input[type="number"] { width: 56px; }

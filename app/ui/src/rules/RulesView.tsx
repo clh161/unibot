@@ -1,13 +1,14 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { backend, isMock, type Profile } from "../backend";
 import {
-  checkItems, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, round4, uid, ruleVerdict, screenVerdict,
+  checkItems, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, parseHex, withColor, round4, uid, ruleVerdict, screenVerdict,
   type After, type Check, type Frame, type Outcome, type Pt, type RGB, type Rule, type RuleProfile, type RuleResult,
 } from "./model";
 import { SNAP_H, SNAP_W, blankSnapshot, decodeSnapshot, sampleSnapshots, type Snapshot } from "./snapshots";
 import "./rules.css";
 
-type Tool = "pick" | "region" | "target" | null;
+/** "color" re-picks the focused check's colour from the snapshot. */
+type Tool = "pick" | "region" | "target" | "color" | null;
 type Sel = { kind: "rule" | "screen"; id: string };
 
 /**
@@ -181,6 +182,14 @@ function Editor({ owner, initial }: { owner: Profile; initial: RuleProfile }) {
   const addItem = (c: Check) => {
     setItems([...items, c]);
     setFocus(items.length);
+    // A rule's first region usually means "click that thing wherever it is".
+    if (rule && "region" in c && !items.some((x) => "region" in x) && "fixed" in rule.do.click.target) {
+      updateRule(rule.id, (r) => ({ ...r, when: { all: [...items, c] }, do: { click: { target: { found: { offset: { x: 0, y: 0 } } } } } }));
+    }
+  };
+  const recolor = (rgb: RGB) => {
+    if (focus !== null && items[focus]) setItems(items.map((x, j) => (j === focus ? withColor(x, rgb) : x)));
+    setTool(null);
   };
 
   const select = (next: Sel) => {
@@ -260,6 +269,7 @@ function Editor({ owner, initial }: { owner: Profile; initial: RuleProfile }) {
             profile={profile}
             onFocus={setFocus}
             onAdd={addItem}
+            onRecolor={recolor}
             onTarget={(pt) => rule && updateRule(rule.id, (r) => ({ ...r, do: { click: { target: { fixed: pt } } } }))}
           />
         </div>
@@ -492,6 +502,7 @@ function Stage(props: {
   profile: RuleProfile;
   onFocus: (i: number) => void;
   onAdd: (c: Check) => void;
+  onRecolor: (rgb: RGB) => void;
   onTarget: (pt: Pt) => void;
 }) {
   const { snap, items, focus, tool, setTool, rule, ruleResult, profile } = props;
@@ -577,6 +588,8 @@ function Stage(props: {
     if (tool === "pick") {
       const rgb = colorAt(snap.frame, pt)!;
       props.onAdd({ pixel: { point: pt, rgb, tolerance: DEFAULT_TOLERANCE } });
+    } else if (tool === "color") {
+      props.onRecolor(colorAt(snap.frame, pt)!);
     } else if (tool === "target") {
       props.onTarget(pt);
       setTool(null);
@@ -605,7 +618,7 @@ function Stage(props: {
     <div className="stage-wrap">
       <div className="toolbar">
         <ToolButton tool="pick" cur={tool} set={setTool} label="Pick colour" hint="Click pixels to add colour checks" />
-        <ToolButton tool="region" cur={tool} set={setTool} label="Region" hint="Press on a colour and drag an area to search" />
+        <ToolButton tool="region" cur={tool} set={setTool} label="Region" hint="Draw the area to search. Its colour starts as the pixel you press on; change it on the check." />
         {rule && <ToolButton tool="target" cur={tool} set={setTool} label="Click target" hint="Click where the bot should click" />}
         <span className="hover-read">
           {hover ? (
@@ -633,6 +646,16 @@ function Stage(props: {
           onPointerUp={onUp}
         >
           <img ref={img} src={snap.url} alt={snap.name} draggable={false} />
+          {tool === "color" && focus !== null && (
+            <div className="tool-banner" role="status">
+              🎨 Click the snapshot to set the colour check {focus + 1} searches for. Esc to cancel.
+            </div>
+          )}
+          {tool === "region" && (
+            <div className="tool-banner" role="status">
+              Press on the colour to search for, then drag the area. You can change the colour on the check afterwards.
+            </div>
+          )}
           <canvas ref={mask} width={FW} height={FH} className="mask" />
           <svg viewBox={`0 0 ${geo.w} ${geo.h}`} className="overlay">
             {items.map((c, i) => (
@@ -752,6 +775,12 @@ function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, set
           screens={screens}
           frame={frame}
           profile={profile}
+          picking={tool === "color" && focus === i}
+          onPickColor={() => {
+            const on = tool === "color" && focus === i;
+            setFocus(i);
+            setTool(on ? null : "color");
+          }}
         />
       ))}
       <div className="add-row">
@@ -777,6 +806,8 @@ function CheckRow(props: {
   screens: { id: string; name: string }[];
   frame: Frame;
   profile: RuleProfile;
+  picking: boolean;
+  onPickColor: () => void;
 }) {
   const { i, check, outcome, focused, onFocus, onChange, onRemove, screens } = props;
   const why = explainCheck(props.frame, check, props.profile);
@@ -794,7 +825,7 @@ function CheckRow(props: {
     body = (
       <>
         <div className="check-top">
-          <span className="swatch big" style={{ background: hex(base.pixel.rgb) }} title="Expected colour" />
+          <ColorSwatch i={i} rgb={base.pixel.rgb} picking={props.picking} onPick={props.onPickColor} />
           <span className="check-title">
             <b>{i + 1}</b> {inverted ? "Pixel is NOT" : "Pixel"} at ({p.x}, {p.y})
             <span className="check-sub">
@@ -805,6 +836,7 @@ function CheckRow(props: {
           </span>
           {pass}
         </div>
+        <ColorField i={i} rgb={base.pixel.rgb} picking={props.picking} onPick={props.onPickColor} onChange={(rgb) => onChange(withColor(check, rgb))} />
         <Tolerance
           value={base.pixel.tolerance}
           diff={detail.diff}
@@ -817,7 +849,7 @@ function CheckRow(props: {
     body = (
       <>
         <div className="check-top">
-          <span className="swatch big" style={{ background: hex(base.region.rgb) }} />
+          <ColorSwatch i={i} rgb={base.region.rgb} picking={props.picking} onPick={props.onPickColor} />
           <span className="check-title">
             <b>{i + 1}</b> {inverted ? "Region has NO" : "Region has"} {hex(base.region.rgb)}
             <span className="check-sub">
@@ -827,6 +859,7 @@ function CheckRow(props: {
           </span>
           {pass}
         </div>
+        <ColorField i={i} rgb={base.region.rgb} picking={props.picking} onPick={props.onPickColor} onChange={(rgb) => onChange(withColor(check, rgb))} />
         <Tolerance value={base.region.tolerance} onChange={(t) => onChange(wrap({ region: { ...base.region, tolerance: t } }))} />
         {focused && (
           <>
@@ -884,6 +917,50 @@ function CheckRow(props: {
         </button>
         <button className="mini danger" onClick={onRemove}>Remove</button>
       </div>
+    </div>
+  );
+}
+
+/** The colour a check looks for; click it to pick another from the snapshot. */
+function ColorSwatch({ i, rgb, picking, onPick }: { i: number; rgb: RGB; picking: boolean; onPick: () => void }) {
+  return (
+    <button
+      type="button"
+      className={"swatch big swatch-btn" + (picking ? " picking" : "")}
+      style={{ background: hex(rgb) }}
+      title={`Searching for ${hex(rgb)}. Click, then click the snapshot to pick another colour.`}
+      aria-label={`Change colour of check ${i + 1}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onPick();
+      }}
+    />
+  );
+}
+
+/** Colour row: pick from the snapshot or type a hex value. */
+function ColorField({ i, rgb, picking, onPick, onChange }: { i: number; rgb: RGB; picking: boolean; onPick: () => void; onChange: (rgb: RGB) => void }) {
+  const [text, setText] = useState(hex(rgb));
+  useEffect(() => setText(hex(rgb)), [rgb]);
+  const bad = parseHex(text) === null;
+  return (
+    <div className="color-field" onClick={(e) => e.stopPropagation()}>
+      <span>Colour</span>
+      <button type="button" className={"mini" + (picking ? " on" : "")} onClick={onPick}>
+        <PipetteIcon /> {picking ? "Click the snapshot…" : "Pick from snapshot"}
+      </button>
+      <input
+        className={"mono hex-input" + (bad ? " bad" : "")}
+        aria-label={`Hex colour of check ${i + 1}`}
+        value={text}
+        spellCheck={false}
+        onChange={(e) => {
+          setText(e.target.value);
+          const next = parseHex(e.target.value);
+          if (next) onChange(next);
+        }}
+        onBlur={() => setText(hex(rgb))}
+      />
     </div>
   );
 }
@@ -978,7 +1055,15 @@ function RuleEditor(props: {
           </div>
         ) : (
           <div className="row">
-            <span className="mono">Centre of the found colour</span>
+            <span className="faint">Centre of the found colour, moved by</span>
+            <label className="field inline">
+              offset X
+              <input
+                type="number"
+                value={Math.round(t.found.offset.x * geo.w)}
+                onChange={(e) => update((r) => ({ ...r, do: { click: { target: { found: { offset: { x: round4((Number(e.target.value) || 0) / geo.w), y: t.found.offset.y } } } } } }))}
+              />
+            </label>
             <label className="field inline">
               offset Y
               <input

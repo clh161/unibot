@@ -1,0 +1,159 @@
+// The Rules editor's colour controls, against a stub backend and a
+// two-colour snapshot (jsdom has no canvas, so pixels are made by hand).
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RuleProfile } from "./model";
+
+const W = 390, H = 690;
+const DARK: [number, number, number] = [0x38, 0x39, 0x41];
+const RED: [number, number, number] = [200, 30, 40];
+
+const saved: string[] = [];
+let stored: RuleProfile;
+
+vi.mock("../backend", () => ({
+  isMock: false,
+  backend: {
+    loadRules: async () => JSON.stringify(stored),
+    saveRules: async (_key: string, json: string) => {
+      saved.push(json);
+      return [];
+    },
+    settings: async () => ({ snapshots: {} }),
+    listSnapshots: async () => [],
+    saveSnapshotChoice: async () => {},
+    captureSnapshot: async () => { throw new Error("no capture in tests"); },
+    deleteSnapshot: async () => {},
+  },
+}));
+
+// Top half dark grey, bottom half red.
+vi.mock("./snapshots", () => {
+  const data = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const c = y < H / 2 ? [0x38, 0x39, 0x41] : [200, 30, 40];
+      data.set([...c, 255], (y * W + x) * 4);
+    }
+  }
+  const snap = { id: "blank", name: "Test", frame: { width: W, height: H, data }, url: "data:image/gif;base64,R0lGODlhAQABAAAAACw=", width: W, height: H };
+  return {
+    SNAP_W: W,
+    SNAP_H: H,
+    blankSnapshot: () => snap,
+    sampleSnapshots: () => [],
+    decodeSnapshot: async () => snap,
+  };
+});
+
+const regionRule = {
+  id: "tap",
+  name: "Tap button",
+  enabled: true,
+  screen: null,
+  when: { all: [{ region: { rect: { x: 0, y: 0, width: 1, height: 1 }, rgb: DARK, tolerance: 10, minPixels: 20 } }] },
+  do: { click: { target: { found: { offset: { x: 0, y: 0 } } } } },
+  then: { wait: { ms: 0 } },
+  cooldownMs: 0,
+};
+const emptyRule = { ...regionRule, id: "empty", name: "Empty rule", when: { all: [] }, do: { click: { target: { fixed: { x: 0.5, y: 0.5 } } } } };
+
+const lastSaved = () => JSON.parse(saved[saved.length - 1]) as RuleProfile;
+
+async function openEditor() {
+  const { default: RulesView } = await import("./RulesView");
+  render(<RulesView owner={{ key: "test", title: "Test", subtitle: "", windowApp: null }} />);
+  await waitFor(() => expect(document.querySelector(".stage")).not.toBeNull());
+  // Map the snapshot 1:1 to window points for pointer events.
+  document.querySelector<HTMLElement>(".stage")!.getBoundingClientRect = () =>
+    ({ left: 0, top: 0, width: W, height: H, right: W, bottom: H, x: 0, y: 0, toJSON() {} }) as DOMRect;
+}
+
+const stage = () => document.querySelector<HTMLElement>(".stage")!;
+function clickStage(x: number, y: number) {
+  fireEvent.pointerDown(stage(), { clientX: x, clientY: y, pointerId: 1 });
+  fireEvent.pointerUp(stage(), { clientX: x, clientY: y, pointerId: 1 });
+}
+
+beforeEach(() => {
+  saved.length = 0;
+  stored = { name: "Test", referenceSize: [W, H], screens: [], rules: [regionRule, emptyRule] } as unknown as RuleProfile;
+  // jsdom has no 2D canvas; the editor only paints overlays with it.
+  HTMLCanvasElement.prototype.getContext = (() =>
+    new Proxy({}, {
+      get: (_t, k) => (k === "createImageData" ? (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }) : () => {}),
+    })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+});
+afterEach(cleanup);
+
+describe("region colour", () => {
+  it("shows the colour a region searches for, with ways to change it", async () => {
+    await openEditor();
+    expect(screen.getByText(/Region has #383941/)).toBeTruthy();
+    expect((screen.getByLabelText("Hex colour of check 1") as HTMLInputElement).value).toBe("#383941");
+    expect(screen.getByRole("button", { name: "Change colour of check 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Pick from snapshot/ })).toBeTruthy();
+  });
+
+  it("clicking the swatch then the snapshot sets that check's colour", async () => {
+    await openEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Change colour of check 1" }));
+    expect(stage().querySelector(".tool-banner")?.textContent).toMatch(/set the colour check 1 searches for/);
+    clickStage(100, 600); // the red half
+    expect(screen.getByText(/Region has #C81E28/)).toBeTruthy();
+    // One pick, then the tool turns off and nothing else is added.
+    expect(stage().querySelector(".tool-banner")).toBeNull();
+    expect(document.querySelectorAll(".check").length).toBe(1);
+    await waitFor(() => expect((lastSaved().rules[0].when as { all: { region: { rgb: number[] } }[] }).all[0].region.rgb).toEqual(RED));
+  });
+
+  it("the Pick from snapshot button works the same way", async () => {
+    await openEditor();
+    fireEvent.click(screen.getByRole("button", { name: /Pick from snapshot/ }));
+    expect(screen.getByRole("button", { name: /Click the snapshot/ })).toBeTruthy();
+    clickStage(10, 650);
+    expect(screen.getByText(/Region has #C81E28/)).toBeTruthy();
+  });
+
+  it("accepts a typed hex colour and ignores a half-typed one", async () => {
+    await openEditor();
+    const input = screen.getByLabelText("Hex colour of check 1") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "#12" } });
+    expect(input.className).toMatch(/bad/);
+    expect(screen.getByText(/Region has #383941/)).toBeTruthy();
+    fireEvent.change(input, { target: { value: "ff8800" } });
+    expect(screen.getByText(/Region has #FF8800/)).toBeTruthy();
+  });
+
+  it("keeps the tool hint over the snapshot so nothing below moves", async () => {
+    await openEditor();
+    fireEvent.click(screen.getByRole("button", { name: /^Region$/ }));
+    expect(stage().querySelector(".tool-banner")?.textContent).toMatch(/Press on the colour to search for/);
+  });
+});
+
+describe("click where found", () => {
+  it("a rule's first region switches Do to Click where found", async () => {
+    await openEditor();
+    fireEvent.click(screen.getByText("Empty rule"));
+    expect(screen.getByRole("button", { name: "Click a fixed point" }).className).toBe("on");
+    fireEvent.click(screen.getByRole("button", { name: "+ Region" }));
+    act(() => {
+      fireEvent.pointerDown(stage(), { clientX: 20, clientY: 20, pointerId: 1 });
+      fireEvent.pointerMove(stage(), { clientX: 120, clientY: 90, pointerId: 1 });
+    });
+    fireEvent.pointerUp(stage(), { clientX: 120, clientY: 90, pointerId: 1 });
+    expect(screen.getByText(/Region has #383941/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Click where found" }).className).toBe("on");
+  });
+
+  it("offsets the click in X as well as Y", async () => {
+    await openEditor();
+    const x = screen.getByLabelText("offset X") as HTMLInputElement;
+    fireEvent.change(x, { target: { value: "39" } });
+    fireEvent.change(screen.getByLabelText("offset Y"), { target: { value: "-69" } });
+    await waitFor(() =>
+      expect(lastSaved().rules[0].do.click.target).toEqual({ found: { offset: { x: 0.1, y: -0.1 } } }),
+    );
+  });
+});
