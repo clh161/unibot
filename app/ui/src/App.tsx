@@ -4,36 +4,6 @@ import RulesView from "./rules/RulesView";
 
 type Tab = "control" | "rules";
 
-/** The Control tab's default width (tauri.conf.json). */
-const CONTROL_WIDTH = 460;
-
-/** The Rules tab needs room for the snapshot: widen the native window while it is open. */
-async function fitWindow(tab: Tab) {
-  if (isMock) return;
-  try {
-    const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
-    const win = getCurrentWindow();
-    const scale = await win.scaleFactor();
-    const size = (await win.innerSize()).toLogical(scale);
-    if (tab === "rules" && size.width < 1100) {
-      sessionStorage.setItem("unibot.controlSize", JSON.stringify([size.width, size.height]));
-      await win.setSize(new LogicalSize(1240, Math.max(size.height, 860)));
-    } else if (tab === "control") {
-      const saved = sessionStorage.getItem("unibot.controlSize");
-      if (saved) {
-        const [w, h] = JSON.parse(saved) as [number, number];
-        sessionStorage.removeItem("unibot.controlSize");
-        await win.setSize(new LogicalSize(w, h));
-      } else if (size.width >= 1100) {
-        // Opened wide on the Rules tab last launch: go back to the panel width.
-        await win.setSize(new LogicalSize(CONTROL_WIDTH, size.height));
-      }
-    }
-  } catch {
-    // Resizing is a convenience; the window can still be resized by hand.
-  }
-}
-
 const POLL_MS = 100;
 
 function usePanel() {
@@ -514,7 +484,6 @@ export default function App() {
   const pickTab = (t: Tab) => {
     picked.current = true;
     setTab(t);
-    fitWindow(t);
     backend.saveTab(t).catch(() => {});
   };
   // Reopen the tab that was open last time, unless the user already picked one.
@@ -525,7 +494,6 @@ export default function App() {
       .then((s) => {
         if (picked.current || (s.lastTab !== "rules" && s.lastTab !== "control")) return;
         setTab(s.lastTab);
-        fitWindow(s.lastTab);
       })
       .catch(() => {});
   }, []);
@@ -542,7 +510,7 @@ export default function App() {
   }
 
   return (
-    <main className={"panel" + (isMock ? "" : " native") + (tab === "rules" ? " wide" : "")}>
+    <main className={"panel wide" + (isMock ? "" : " native") + (tab === "control" ? " control-view" : "")}>
       {/* The window uses an overlay title bar: this strip sits beside the
           traffic lights and lets the window be dragged. */}
       {!isMock && <div className="titlebar" data-tauri-drag-region />}
@@ -569,45 +537,47 @@ export default function App() {
           <section className="rules"><div className="empty">Make a profile first: open the Control tab and pick New profile.</div></section>
         )
       ) : (
-        <>
-          <ProfilePicker
-            view={view}
-            onPick={(key) => act(() => backend.selectProfile(key))}
-            onEdit={(p) => setDialog({ edit: p })}
-            onNew={() => setDialog({})}
-          />
-          {dialog && (
-            <ProfileDialog
-              edit={dialog.edit}
-              selected={dialog.edit?.key === view.profile}
-              running={view.state === "running"}
-              onClose={() => setDialog(null)}
-              onDone={() => {
-                setDialog(null);
-                refresh();
+        <div className="control">
+          <div className="control-main">
+            <ProfilePicker
+              view={view}
+              onPick={(key) => act(() => backend.selectProfile(key))}
+              onEdit={(p) => setDialog({ edit: p })}
+              onNew={() => setDialog({})}
+            />
+            {dialog && (
+              <ProfileDialog
+                edit={dialog.edit}
+                selected={dialog.edit?.key === view.profile}
+                running={view.state === "running"}
+                onClose={() => setDialog(null)}
+                onDone={() => {
+                  setDialog(null);
+                  refresh();
+                }}
+              />
+            )}
+            {missingPermissions(view).map((kind) => (
+              <PermissionCard
+                key={kind}
+                kind={kind}
+                onOpen={() => act(() => backend.openPermission(kind))}
+                onRelaunch={() => act(() => backend.relaunch())}
+              />
+            ))}
+            <StuckBanner
+              view={view}
+              onCapture={async () => {
+                await backend.captureSnapshot(view.profile);
+                pickTab("rules");
               }}
             />
-          )}
-          {missingPermissions(view).map((kind) => (
-            <PermissionCard
-              key={kind}
-              kind={kind}
-              onOpen={() => act(() => backend.openPermission(kind))}
-              onRelaunch={() => act(() => backend.relaunch())}
-            />
-          ))}
-          <StuckBanner
-            view={view}
-            onCapture={async () => {
-              await backend.captureSnapshot(view.profile);
-              pickTab("rules");
-            }}
-          />
-          <StatusCard view={view} />
-          <Controls view={view} onRun={() => act(() => backend.run())} onPause={() => act(() => backend.pause())} />
+            <StatusCard view={view} />
+            <Controls view={view} onRun={() => act(() => backend.run())} onPause={() => act(() => backend.pause())} />
+            {isMock && <div className="mock-note">Browser preview · simulated data</div>}
+          </div>
           <ActivityCard view={view} />
-          {isMock && <div className="mock-note">Browser preview · simulated data</div>}
-        </>
+        </div>
       )}
     </main>
   );
