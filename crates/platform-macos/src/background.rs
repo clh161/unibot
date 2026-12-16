@@ -79,8 +79,8 @@ fn symbol(library: &std::ffi::CStr, name: &std::ffi::CStr) -> Result<*mut libc::
 }
 
 /// Many apps (iPhone Mirroring, Safari, web views) drop mouse input unless
-/// their window believes it has focus. Tell that one window it is focused, the way WindowServer does when
-/// you click it, but without activating the app or raising the window: the
+/// their window believes it has focus. Tell that one window it is focused,
+/// the way WindowServer does when you click it, but without activating the app or raising the window: the
 /// app you are using stays in front and keeps the keyboard.
 pub(crate) fn focus_without_raise(pid: i32, window_id: u32) -> Result<()> {
     let post = symbol(

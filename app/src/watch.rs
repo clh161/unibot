@@ -57,8 +57,8 @@ fn ensure_live_allowed(id: u32, app: &str) -> Result<()> {
     Ok(())
 }
 
-/// Run a colour-rule profile on its app's window, clicking it in the background. Colour rules
-/// need no text, so this loop skips OCR and checks every frame quickly.
+/// Run a colour-rule profile on its app's window, clicking it in the
+/// background. Colour rules need no text, so this loop skips OCR and checks every frame quickly.
 pub fn rules_session(
     args: &WatchArgs,
     control: &RunControl,
