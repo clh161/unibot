@@ -287,3 +287,31 @@ export function withColor(check: Check, rgb: RGB): Check {
   if ("region" in check) return { region: { ...check.region, rgb } };
   return check;
 }
+
+/** The same region check (inverted or not) searching another area. */
+export function withRect(check: Check, rect: Rect): Check {
+  if ("not" in check) return { not: withRect(check.not, rect) };
+  if ("region" in check) return { region: { ...check.region, rect } };
+  return check;
+}
+
+export type Handle = "move" | "nw" | "ne" | "sw" | "se";
+
+/**
+ * A rectangle (in whole pixels) after dragging its body or a corner by
+ * (dx, dy), kept inside a w×h window and at least 4×4.
+ */
+export function reshapeRect(r: Rect, handle: Handle, dx: number, dy: number, w: number, h: number): Rect {
+  const MIN = 4;
+  if (handle === "move") {
+    const x = Math.min(Math.max(0, r.x + dx), w - r.width);
+    const y = Math.min(Math.max(0, r.y + dy), h - r.height);
+    return { x, y, width: r.width, height: r.height };
+  }
+  let x0 = r.x, y0 = r.y, x1 = r.x + r.width, y1 = r.y + r.height;
+  if (handle === "nw" || handle === "sw") x0 = Math.min(Math.max(0, x0 + dx), x1 - MIN);
+  if (handle === "ne" || handle === "se") x1 = Math.max(Math.min(w, x1 + dx), x0 + MIN);
+  if (handle === "nw" || handle === "ne") y0 = Math.min(Math.max(0, y0 + dy), y1 - MIN);
+  if (handle === "sw" || handle === "se") y1 = Math.max(Math.min(h, y1 + dy), y0 + MIN);
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
