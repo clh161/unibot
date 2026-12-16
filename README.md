@@ -72,7 +72,7 @@ Set `UNIBOT_DATA_DIR` to use another folder. Nothing leaves your Mac.
 - The profile can only be changed while paused, and switching invalidates every earlier observation, so the old profile can never click after a switch.
 - The status line and activity log say what the bot did and why it paused (Pause pressed, an error, or the window going away). If nothing was clicked for 3 minutes, the panel warns that the bot may be stuck.
 - The panel remembers the last profile and its own size and position. Closing it stops the bot.
-- iPhone Mirroring windows are clicked in the background. Other apps are clicked only while their window is in front.
+- iPhone Mirroring windows are clicked in the background, even while you use another app. Other apps are clicked only while their window is in front.
 
 ## Command line 💻
 
@@ -117,7 +117,7 @@ app/ui/                   React panel and rule editor
 ## Limits
 
 - macOS only. A Windows or Linux port needs a new platform crate.
-- Background clicks are verified for iPhone Mirroring only. They use native NSEvent/CGEvent window routing, including the private `CGEventSetWindowLocation` symbol; if it is unavailable, Unibot reports an error instead of clicking globally.
+- Background clicks are verified for iPhone Mirroring only. They use native NSEvent/CGEvent window routing, including the private `CGEventSetWindowLocation` symbol. Mirroring ignores clicks unless its window thinks it has focus, so before each click Unibot tells that window it is focused with SkyLight's private `SLPSPostEventRecordTo`, without activating the app or raising the window. If either symbol is unavailable, Unibot reports an error instead of clicking globally.
 - Minimized or hidden windows and a locked Mac are not supported.
 - Screen checks target 50 ms and every click has a 50 ms minimum cooldown, but capture can take longer, so this is a target and not a guaranteed rate.
 
