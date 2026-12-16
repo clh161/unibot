@@ -51,7 +51,7 @@ const regionRule = {
   name: "Tap button",
   enabled: true,
   screen: null,
-  when: { all: [{ region: { rect: { x: 0, y: 0, width: 1, height: 1 }, rgb: DARK, tolerance: 10, minPixels: 20 } }] },
+  when: { all: [{ region: { rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.1 }, rgb: DARK, tolerance: 10, minPixels: 20 } }] },
   do: { click: { target: { found: { offset: { x: 0, y: 0 } } } } },
   then: { wait: { ms: 0 } },
   cooldownMs: 0,
@@ -155,5 +155,52 @@ describe("click where found", () => {
     await waitFor(() =>
       expect(lastSaved().rules[0].do.click.target).toEqual({ found: { offset: { x: 0.1, y: -0.1 } } }),
     );
+  });
+});
+
+describe("region area", () => {
+  const num = (label: string) => (screen.getByLabelText(`${label} of check 1`) as HTMLInputElement).value;
+  const area = () => [num("X"), num("Y"), num("W"), num("H")].join(",");
+  const savedRect = () => (lastSaved().rules[0].when as { all: { region: { rect: unknown } }[] }).all[0].region.rect;
+
+  it("shows the area in points and lets you type a new one", async () => {
+    await openEditor();
+    expect(area()).toBe("39,69,78,69");
+    fireEvent.change(screen.getByLabelText("W of check 1"), { target: { value: "100" } });
+    expect(area()).toBe("39,69,100,69");
+    // Kept inside the window.
+    fireEvent.change(screen.getByLabelText("X of check 1"), { target: { value: "380" } });
+    expect(area()).toBe("380,69,10,69");
+    await waitFor(() => expect(savedRect()).toEqual({ x: 0.9744, y: 0.1, width: 0.0256, height: 0.1 }));
+  });
+
+  it("Redraw replaces the area and keeps the colour", async () => {
+    await openEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Redraw area" }));
+    expect(stage().querySelector(".tool-banner")?.textContent).toMatch(/new area for check 1. Its colour stays/);
+    fireEvent.pointerDown(stage(), { clientX: 200.5, clientY: 100.5, pointerId: 1 });
+    fireEvent.pointerMove(stage(), { clientX: 300.5, clientY: 200.5, pointerId: 1 });
+    fireEvent.pointerUp(stage(), { clientX: 300.5, clientY: 200.5, pointerId: 1 });
+    expect(area()).toBe("200,100,101,101");
+    expect(screen.getByText(/Region has #383941/)).toBeTruthy();
+    expect(document.querySelectorAll(".check").length).toBe(1);
+    expect(stage().querySelector(".tool-banner")).toBeNull();
+  });
+
+  it("drags a corner to resize and the box to move", async () => {
+    await openEditor();
+    // Handles show only on the focused check.
+    expect(screen.queryByTestId("handle-se")).toBeNull();
+    fireEvent.click(document.querySelector(".check")!);
+    fireEvent.pointerDown(screen.getByTestId("handle-se"), { clientX: 117, clientY: 138, pointerId: 1 });
+    fireEvent.pointerMove(stage(), { clientX: 137, clientY: 148, pointerId: 1 });
+    fireEvent.pointerUp(stage(), { clientX: 137, clientY: 148, pointerId: 1 });
+    expect(area()).toBe("39,69,98,79");
+
+    fireEvent.pointerDown(stage().querySelector(".marker .region-rect")!, { clientX: 60, clientY: 90, pointerId: 1 });
+    fireEvent.pointerMove(stage(), { clientX: 70, clientY: 100, pointerId: 1 });
+    fireEvent.pointerUp(stage(), { clientX: 70, clientY: 100, pointerId: 1 });
+    expect(area()).toBe("49,79,98,79");
+    expect(screen.getByText(/Region has #383941/)).toBeTruthy();
   });
 });

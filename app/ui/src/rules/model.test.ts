@@ -11,6 +11,7 @@ import {
   hex,
   newRule,
   parseHex,
+  reshapeRect,
   withColor,
   ruleVerdict,
   screenVerdict,
@@ -381,5 +382,19 @@ describe("check colours", () => {
     const pixel = { pixel: { point: { x: 0.5, y: 0.5 }, rgb: [1, 2, 3] as [number, number, number], tolerance: 0 } };
     expect(withColor(pixel, [4, 5, 6])).toEqual({ pixel: { ...pixel.pixel, rgb: [4, 5, 6] } });
     expect(withColor({ screen: { id: "s" } }, [4, 5, 6])).toEqual({ screen: { id: "s" } });
+  });
+});
+
+describe("reshapeRect", () => {
+  const r = { x: 10, y: 10, width: 20, height: 20 };
+  it("moves inside the window", () => {
+    expect(reshapeRect(r, "move", 5, -3, 100, 100)).toEqual({ x: 15, y: 7, width: 20, height: 20 });
+    expect(reshapeRect(r, "move", 500, -50, 100, 100)).toEqual({ x: 80, y: 0, width: 20, height: 20 });
+  });
+  it("resizes from each corner, at least 4x4 and inside the window", () => {
+    expect(reshapeRect(r, "se", 10, 5, 100, 100)).toEqual({ x: 10, y: 10, width: 30, height: 25 });
+    expect(reshapeRect(r, "nw", -5, -5, 100, 100)).toEqual({ x: 5, y: 5, width: 25, height: 25 });
+    expect(reshapeRect(r, "ne", -100, 100, 100, 100)).toEqual({ x: 10, y: 26, width: 4, height: 4 });
+    expect(reshapeRect(r, "sw", -50, 500, 100, 100)).toEqual({ x: 0, y: 10, width: 30, height: 90 });
   });
 });
