@@ -152,6 +152,32 @@ describe("profiles", () => {
     expect(screen.queryByText(/Make a profile first/)).toBeNull();
   });
 
+  it("runs and pauses from the header", async () => {
+    await openApp();
+    const run = () => screen.getByRole("button", { name: "Run" }) as HTMLButtonElement;
+    const pause = () => screen.getByRole("button", { name: "Pause" }) as HTMLButtonElement;
+    await waitFor(() => expect(run().disabled).toBe(false));
+    expect(pause().disabled).toBe(true);
+
+    fireEvent.click(run());
+    await waitFor(() => expect(pause().disabled).toBe(false));
+    expect(run().disabled).toBe(true);
+    expect(run().title).toBe("Running");
+
+    fireEvent.click(pause());
+    await waitFor(() => expect(run().disabled).toBe(false));
+  });
+
+  it("keeps Run and Pause in the header on the Rules tab", async () => {
+    await openApp("?empty");
+    fireEvent.click(screen.getByRole("button", { name: "Rules" }));
+    expect(screen.getByText(/Make a profile first/)).toBeTruthy();
+    const run = screen.getByRole("button", { name: "Run" }) as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+    expect(run.title).toBe("Make a profile first");
+    expect((screen.getByRole("button", { name: "Pause" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("locks the profile menu while running", async () => {
     await openApp("?running");
     await waitFor(() => expect(trigger().disabled).toBe(true));
