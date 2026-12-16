@@ -271,3 +271,19 @@ export function newRule(profile: RuleProfile): Rule {
     cooldownMs: 0,
   };
 }
+
+/** "#383941", "383941" or "#abc" → RGB; null when it is not a colour. */
+export function parseHex(text: string): RGB | null {
+  let s = text.trim().replace(/^#/, "");
+  if (/^[0-9a-f]{3}$/i.test(s)) s = s.split("").map((c) => c + c).join("");
+  if (!/^[0-9a-f]{6}$/i.test(s)) return null;
+  return [0, 2, 4].map((i) => parseInt(s.slice(i, i + 2), 16)) as RGB;
+}
+
+/** The same pixel or region check (inverted or not) searching for another colour. */
+export function withColor(check: Check, rgb: RGB): Check {
+  if ("not" in check) return { not: withColor(check.not, rgb) };
+  if ("pixel" in check) return { pixel: { ...check.pixel, rgb } };
+  if ("region" in check) return { region: { ...check.region, rgb } };
+  return check;
+}
