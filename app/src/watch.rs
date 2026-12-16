@@ -21,7 +21,7 @@ pub fn select_window(id: Option<u32>) -> Result<u32> {
 const MIRRORING: &str = "iPhone Mirroring";
 
 /// The only visible window of `app`, or the window the user chose by id.
-fn select_app_window(id: Option<u32>, app: &str, game: &str) -> Result<u32> {
+pub(crate) fn select_app_window(id: Option<u32>, app: &str, game: &str) -> Result<u32> {
     let windows = Desktop::windows()?;
     if let Some(id) = id {
         ensure!(

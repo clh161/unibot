@@ -124,7 +124,7 @@ app/ui/                   React panel and rule editor
 - macOS only. A Windows or Linux port needs a new platform crate.
 - Background clicks work on any app window. They use native NSEvent/CGEvent window routing, including the private `CGEventSetWindowLocation` symbol. Many apps, iPhone Mirroring included, ignore clicks unless their window thinks it has focus, so before each click Unibot tells that window it is focused with SkyLight's private `SLPSPostEventRecordTo`, without activating the app or raising the window. If either symbol is unavailable, Unibot reports an error instead of clicking globally.
 - Minimized or hidden windows and a locked Mac are not supported.
-- Each screen check takes about 20 ms, because that is how long macOS takes to screenshot a window. A click holds the mouse down for 50 ms and needs two fresh matching checks after the previous click, so one rule that keeps matching clicks about 9 to 10 times a second.
+- Each screen check takes about 15 to 20 ms, because that is how long macOS takes to screenshot a window, whatever the size: run `cargo run --release -- bench-capture --profile <key>` to time the full window, the area your rules check, 100×100 and 2×2 on your Mac. A click holds the mouse down for 50 ms and needs two fresh matching checks after the previous click, so one rule that keeps matching clicks about 9 to 10 times a second.
 - Checks never run closer than 10 ms apart, so the loop cannot use a whole CPU core. To change that floor, set `"minLoopIntervalMs"` in `settings.json` (in Unibot's Application Support folder); it applies the next time you press Run.
 
 ## Roadmap 🗺️

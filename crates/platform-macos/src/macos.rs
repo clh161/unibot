@@ -409,15 +409,34 @@ fn info(id: u32) -> Result<WindowInfo> {
 /// the size, so the bot loop takes one per check and nothing else slow.
 fn screenshot(window: &WindowInfo) -> Result<RgbaImage> {
     let g = window.geometry;
-    let rect = CGRect::new(
-        CGPoint::new(f64::from(g.x), f64::from(g.y)),
-        CGSize::new(f64::from(g.width), f64::from(g.height)),
-    );
+    screenshot_rect(
+        window.id,
+        CGRect::new(
+            CGPoint::new(f64::from(g.x), f64::from(g.y)),
+            CGSize::new(f64::from(g.width), f64::from(g.height)),
+        ),
+    )
+}
+
+/// Screenshot only part of a window, for measuring what capture costs by
+/// size. `area` is (x, y, width, height) in points from the window's corner.
+pub fn screenshot_area(window: &WindowInfo, area: (f64, f64, f64, f64)) -> Result<RgbaImage> {
+    let g = window.geometry;
+    screenshot_rect(
+        window.id,
+        CGRect::new(
+            CGPoint::new(f64::from(g.x) + area.0, f64::from(g.y) + area.1),
+            CGSize::new(area.2, area.3),
+        ),
+    )
+}
+
+fn screenshot_rect(id: u32, rect: CGRect) -> Result<RgbaImage> {
     #[allow(deprecated)]
     let image = CGWindowListCreateImage(
         rect,
         CGWindowListOption::OptionIncludingWindow,
-        window.id,
+        id,
         CGWindowImageOption::Default,
     )
     .context("Could not capture the window")?;
