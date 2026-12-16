@@ -113,9 +113,9 @@ pub enum Command {
     Windows,
     /// Save one window screenshot; never clicks.
     Capture {
-        /// Window ID from `windows`; defaults to the only iPhone Mirroring window.
+        /// Window ID from `windows`.
         #[arg(long)]
-        window: Option<u32>,
+        window: u32,
         #[arg(long, default_value = "outputs/capture.png")]
         output: PathBuf,
     },

@@ -55,7 +55,7 @@ pub fn start_profile<'a>(
 pub struct CustomProfile {
     pub key: String,
     pub title: String,
-    /// The macOS app that owns the game window, e.g. "iPhone Mirroring".
+    /// The macOS app that owns the game window, e.g. "Safari".
     pub window_app: String,
 }
 
