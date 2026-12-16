@@ -396,7 +396,7 @@ impl Desktop {
         Ok(current)
     }
 
-    /// Target the selected Mirroring process/window. Never activates an app,
+    /// Target the selected app's process/window. Never activates an app,
     /// moves the pointer, posts a global click, or falls back to `click`.
     pub fn click_background(
         &mut self,
@@ -441,10 +441,10 @@ impl Desktop {
         let (down, up) = background::click_events(&current, target)?;
         // Revalidate after constructing both events and immediately before input.
         Self::recheck_background(capture)?;
-        let pid = i32::try_from(current.pid).context("Invalid Mirroring process ID")?;
+        let pid = i32::try_from(current.pid).context("Invalid process ID for the target window")?;
         if !current.focused {
-            // Without this, Mirroring silently ignores clicks while another
-            // app is in front. It does not bring Mirroring forward.
+            // Without this, many apps silently ignore clicks while another
+            // app is in front. It does not bring the app forward.
             background::focus_without_raise(pid, current.id)?;
         }
         // Always release the same targeted window, including when Stop/Escape

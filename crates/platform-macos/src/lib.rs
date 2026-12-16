@@ -46,7 +46,7 @@ pub fn validate_background_window_order(
             .find(|window| window.pid == expected.pid)
             .map(|window| window.id)
             == Some(expected.id),
-        "Another Mirroring window or dialog is above the selected window"
+        "Another window or dialog of the same app is above the selected window"
     );
     Ok(())
 }
@@ -82,13 +82,12 @@ pub fn validate_background_click(
 ) -> Result<()> {
     validate_snapshot(previous, current, age)?;
     ensure!(
-        previous.app.eq_ignore_ascii_case("iPhone Mirroring")
-            && current.app.eq_ignore_ascii_case("iPhone Mirroring"),
-        "Background input is only verified for iPhone Mirroring"
+        previous.app.eq_ignore_ascii_case(&current.app),
+        "window now belongs to another app"
     );
     ensure!(
         previous.id > 0 && previous.pid > 0 && previous.layer == 0 && current.layer == 0,
-        "Background input requires a normal Mirroring window with valid identity"
+        "Background clicks need a normal app window with a valid identity"
     );
     Ok(())
 }

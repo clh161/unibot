@@ -24,7 +24,7 @@ fn main() -> Result<()> {
             "screen_recording": screen_recording_allowed(),
             "accessibility": accessibility_allowed(),
             "preview_needs": "Screen Recording",
-            "live_needs": "Screen Recording + Accessibility",
+            "live_needs": "Screen Recording + Accessibility; windows are clicked without focus or pointer movement",
         }))?,
         Command::Windows => print_json(&Desktop::windows()?)?,
         Command::Capture { window, output } => {

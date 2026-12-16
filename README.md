@@ -3,7 +3,7 @@
 Unibot clicks macOS app windows for you, following **colour rules you build in a control panel**, with no code. It works with any app that has a window, and is made for idle and clicker games.
 
 - 🎨 **No-code rules**: pick colours from screenshots of the window, say where to click, and test every rule on every saved snapshot before running.
-- 🪟 **Background clicks**: iPhone Mirroring windows are clicked without moving your pointer or bringing the window to the front.
+- 🪟 **Background clicks**: the profile's app window is clicked without moving your pointer or bringing the window to the front.
 - 🛡️ **Guarded input**: every click needs two matching frames, a cooldown and a fresh capture. **Preview** mode never clicks and only logs what it would do.
 - ⚡ **Native and fast**: capture and the rule loop are Rust; the panel is [Tauri](https://tauri.app) and React in macOS's own WebView.
 
@@ -15,7 +15,7 @@ Unibot clicks macOS app windows for you, following **colour rules you build in a
 
 | | |
 |---|---|
-| 🍎 System | macOS. Developed and tested on Apple Silicon with the current macOS; Intel Macs and older macOS versions are untested. |
+| 🍎 System | macOS. Tested on macOS 27.3, Apple Silicon; Intel Macs and older macOS versions are untested. |
 | 🦀 Rust | 1.92 or later ([rustup](https://rustup.rs)) |
 | 🛠️ Xcode Command Line Tools | Needed to build: one dependency compiles Objective-C. |
 | 🟩 Node.js | 20 or later, **only** if you change the panel UI. |
@@ -72,7 +72,8 @@ Set `UNIBOT_DATA_DIR` to use another folder. Nothing leaves your Mac.
 - The profile can only be changed while paused, and switching invalidates every earlier observation, so the old profile can never click after a switch.
 - The status line and activity log say what the bot did and why it paused (Pause pressed, an error, or the window going away). If nothing was clicked for 3 minutes, the panel warns that the bot may be stuck.
 - The panel remembers the last profile and its own size and position. Closing it stops the bot.
-- iPhone Mirroring windows are clicked in the background, even while you use another app. Other apps are clicked only while their window is in front.
+- The profile's app window is clicked in the background, even while you use another app. Tested with iPhone Mirroring, Calculator and Safari.
+- A few things to know: an app may light up its window buttons as if it were in front. Safari and other web views can ignore the first click after you have used that app yourself. Games that read the real pointer or raw input may ignore background clicks entirely; if the activity log shows clicks but nothing happens, keep that game's window in front.
 
 ## Command line 💻
 
@@ -117,7 +118,7 @@ app/ui/                   React panel and rule editor
 ## Limits
 
 - macOS only. A Windows or Linux port needs a new platform crate.
-- Background clicks are verified for iPhone Mirroring only. They use native NSEvent/CGEvent window routing, including the private `CGEventSetWindowLocation` symbol. Mirroring ignores clicks unless its window thinks it has focus, so before each click Unibot tells that window it is focused with SkyLight's private `SLPSPostEventRecordTo`, without activating the app or raising the window. If either symbol is unavailable, Unibot reports an error instead of clicking globally.
+- Background clicks work on any app window. They use native NSEvent/CGEvent window routing, including the private `CGEventSetWindowLocation` symbol. Many apps, iPhone Mirroring included, ignore clicks unless their window thinks it has focus, so before each click Unibot tells that window it is focused with SkyLight's private `SLPSPostEventRecordTo`, without activating the app or raising the window. If either symbol is unavailable, Unibot reports an error instead of clicking globally.
 - Minimized or hidden windows and a locked Mac are not supported.
 - Screen checks target 50 ms and every click has a 50 ms minimum cooldown, but capture can take longer, so this is a target and not a guaranteed rate.
 

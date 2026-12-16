@@ -57,8 +57,8 @@ fn ensure_live_allowed(id: u32, app: &str) -> Result<()> {
     Ok(())
 }
 
-/// Run a colour-rule profile on its iPhone Mirroring window. Colour rules
-/// need no text, so this loop skips OCR and checks every frame quickly.
+/// Run a colour-rule profile on its app's window, clicking it in the
+/// background. Colour rules need no text, so this loop skips OCR and checks every frame quickly.
 pub fn rules_session(
     args: &WatchArgs,
     control: &RunControl,
@@ -67,13 +67,6 @@ pub fn rules_session(
     mut game: impl GameModule,
 ) -> Result<()> {
     let id = select_app_window(args.window, app, title)?;
-    // Clicks without focus are only verified for iPhone Mirroring; other
-    // apps get normal clicks while their window is in front.
-    let background = args.background && app.eq_ignore_ascii_case(MIRRORING);
-    let args = &WatchArgs {
-        background,
-        ..args.clone()
-    };
     if args.live {
         ensure_live_allowed(id, app)?;
     }

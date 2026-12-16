@@ -78,9 +78,9 @@ fn symbol(library: &std::ffi::CStr, name: &std::ffi::CStr) -> Result<*mut libc::
     Ok(symbol)
 }
 
-/// iPhone Mirroring drops mouse input unless its window believes it has
-/// focus. Tell that one window it is focused, the way WindowServer does when
-/// you click it, but without activating the app or raising the window: the
+/// Many apps (iPhone Mirroring, Safari, web views) drop mouse input unless
+/// their window believes it has focus. Tell that one window it is focused,
+/// the way WindowServer does when you click it, but without activating the app or raising the window: the
 /// app you are using stays in front and keeps the keyboard.
 pub(crate) fn focus_without_raise(pid: i32, window_id: u32) -> Result<()> {
     let post = symbol(
@@ -103,7 +103,7 @@ pub(crate) fn focus_without_raise(pid: i32, window_id: u32) -> Result<()> {
     let status = unsafe { process_for_pid(pid, &mut psn) };
     ensure!(
         status == 0,
-        "Could not find the Mirroring process ({status})"
+        "Could not find the target app's process ({status})"
     );
     // Window focus record: length 0xf8, kind 0x0d, window id at 0x3c,
     // 0x01 at 0x8a means "gained focus".
@@ -113,10 +113,7 @@ pub(crate) fn focus_without_raise(pid: i32, window_id: u32) -> Result<()> {
     record[0x3c..0x40].copy_from_slice(&window_id.to_ne_bytes());
     record[0x8a] = 0x01;
     let status = unsafe { post(&psn, record.as_ptr()) };
-    ensure!(
-        status == 0,
-        "Could not focus the Mirroring window ({status})"
-    );
+    ensure!(status == 0, "Could not focus the target window ({status})");
     Ok(())
 }
 
@@ -145,7 +142,7 @@ pub(crate) fn click_events(window: &WindowInfo, target: Point) -> Result<ClickEv
             unsafe { set_window_location(&*event, local) };
             for (field, value) in [
                 (CGEventField::MouseEventButtonNumber, 0),
-                // Required by the verified Mirroring window-targeted path.
+                // Required by the window-targeted path (verified with iPhone Mirroring).
                 (CGEventField::MouseEventSubtype, 3),
                 (
                     CGEventField::MouseEventWindowUnderMousePointer,
