@@ -280,14 +280,21 @@ kbd {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* Control tab. One window size serves both tabs: a narrow window stacks
-   the cards, a wide one puts the activity log beside the controls. */
-.control, .control-main { display: flex; flex-direction: column; gap: 14px; }
-.control { flex: 1; }
-@media (min-width: 860px) {
-  .panel.control-view { height: 100%; }
-  .control { display: grid; grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); min-height: 0; }
-  .control-main { min-height: 0; overflow: auto; }
-  .control .card.activity { min-height: 0; overflow: hidden; }
-  .control .log { max-height: none; min-height: 0; }
-}
+/* Control tab: one full-width column. A status bar (state, run time,
+   what the bot sees, profile) sits above the activity card, which fills
+   the rest of the window so the log uses all of it. */
+.panel.control-view { height: 100%; }
+.control { display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 0; }
+.control .card.activity { min-height: 0; overflow: hidden; }
+.control .log { max-height: none; min-height: 0; }
+.status { display: flex; align-items: center; gap: 16px 24px; flex-wrap: wrap; flex-shrink: 0; }
+.status-main { flex: 1 1 260px; min-width: 0; position: relative; }
+.status-row { justify-content: flex-start; gap: 14px; }
+.status-pill { font-size: 18px; }
+.status .detail { margin-top: 4px; min-height: 0; }
+.status-side { flex: 0 1 340px; min-width: 0; position: relative; }
+.status-side .profile-row { justify-content: flex-end; }
+
+/* The profile menu opens over the activity card: let it out of the bar. */
+.control .status { overflow: visible; z-index: 3; }
+.control .status::before { border-radius: inherit; }

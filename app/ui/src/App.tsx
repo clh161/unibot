@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { backend, isMock, type ActivityEvent, type PanelView, type Permission, type Profile } from "./backend";
 import RulesView from "./rules/RulesView";
 
@@ -383,20 +383,24 @@ function ActivityCard({ view }: { view: PanelView }) {
   );
 }
 
-function StatusCard({ view }: { view: PanelView }) {
+/** One full-width bar: state, run time and what the bot sees, with the profile picker on the right. */
+function StatusCard({ view, children }: { view: PanelView; children?: ReactNode }) {
   const label = { running: "Running", paused: "Paused", stopping: "Stopping…" }[view.state];
   return (
     <section className={`card status status-${view.state}`}>
-      <div className="status-row">
-        <span className="status-pill">
-          <span className="dot" />
-          {label}
-        </span>
-        <span className="runtime" title="Time spent running">
-          <ClockIcon /> {formatDuration(view.runSeconds)}
-        </span>
+      <div className="status-main">
+        <div className="status-row">
+          <span className="status-pill">
+            <span className="dot" />
+            {label}
+          </span>
+          <span className="runtime" title="Time spent running">
+            <ClockIcon /> {formatDuration(view.runSeconds)}
+          </span>
+        </div>
+        <p className="detail">{view.state === "stopping" ? "Stopping the bot…" : view.detail}</p>
       </div>
-      <p className="detail">{view.state === "stopping" ? "Stopping the bot…" : view.detail}</p>
+      {children && <div className="status-side">{children}</div>}
     </section>
   );
 }
@@ -546,44 +550,43 @@ export default function App() {
         )
       ) : (
         <div className="control">
-          <div className="control-main">
+          {dialog && (
+            <ProfileDialog
+              edit={dialog.edit}
+              selected={dialog.edit?.key === view.profile}
+              running={view.state === "running"}
+              onClose={() => setDialog(null)}
+              onDone={() => {
+                setDialog(null);
+                refresh();
+              }}
+            />
+          )}
+          <StatusCard view={view}>
             <ProfilePicker
               view={view}
               onPick={(key) => act(() => backend.selectProfile(key))}
               onEdit={(p) => setDialog({ edit: p })}
               onNew={() => setDialog({})}
             />
-            {dialog && (
-              <ProfileDialog
-                edit={dialog.edit}
-                selected={dialog.edit?.key === view.profile}
-                running={view.state === "running"}
-                onClose={() => setDialog(null)}
-                onDone={() => {
-                  setDialog(null);
-                  refresh();
-                }}
-              />
-            )}
-            {missingPermissions(view).map((kind) => (
-              <PermissionCard
-                key={kind}
-                kind={kind}
-                onOpen={() => act(() => backend.openPermission(kind))}
-                onRelaunch={() => act(() => backend.relaunch())}
-              />
-            ))}
-            <StuckBanner
-              view={view}
-              onCapture={async () => {
-                await backend.captureSnapshot(view.profile);
-                pickTab("rules");
-              }}
+          </StatusCard>
+          {missingPermissions(view).map((kind) => (
+            <PermissionCard
+              key={kind}
+              kind={kind}
+              onOpen={() => act(() => backend.openPermission(kind))}
+              onRelaunch={() => act(() => backend.relaunch())}
             />
-            <StatusCard view={view} />
-            {isMock && <div className="mock-note">Browser preview · simulated data</div>}
-          </div>
+          ))}
+          <StuckBanner
+            view={view}
+            onCapture={async () => {
+              await backend.captureSnapshot(view.profile);
+              pickTab("rules");
+            }}
+          />
           <ActivityCard view={view} />
+          {isMock && <div className="mock-note">Browser preview · simulated data</div>}
         </div>
       )}
     </main>
