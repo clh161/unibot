@@ -158,17 +158,17 @@ mod tests {
         );
 
         // Create: trimmed, unique key, empty rule file, saved to profiles.json.
-        let key = create(&store, "  Cookie Clicker ", " Safari ").unwrap();
-        assert_eq!(key, "cookie-clicker");
-        let cookie = get(key).unwrap();
+        let key = create(&store, "  Test Game ", " Safari ").unwrap();
+        assert_eq!(key, "test-game");
+        let test = get(key).unwrap();
         assert_eq!(
-            (cookie.title, cookie.window_app, cookie.subtitle),
-            ("Cookie Clicker", "Safari", "Colour rules · Safari")
+            (test.title, test.window_app, test.subtitle),
+            ("Test Game", "Safari", "Colour rules · Safari")
         );
         assert!(store.profile(key, "").unwrap().rules.is_empty());
         assert_eq!(
-            create(&store, "Cookie Clicker", "Safari").unwrap(),
-            "cookie-clicker-2"
+            create(&store, "Test Game", "Safari").unwrap(),
+            "test-game-2"
         );
         assert_eq!(create(&store, "My game", "Safari").unwrap(), "my-game-2");
 
@@ -190,10 +190,10 @@ mod tests {
         store
             .save_text(key, r#"{"name":"Kept","screens":[],"rules":[]}"#)
             .unwrap();
-        update(&store, key, "Cookie Run", "iPhone Mirroring").unwrap();
+        update(&store, key, "Renamed game", "Preview").unwrap();
         let renamed = get(key).unwrap();
-        assert_eq!(renamed.title, "Cookie Run");
-        assert_eq!(renamed.subtitle, "Colour rules · iPhone Mirroring");
+        assert_eq!(renamed.title, "Renamed game");
+        assert_eq!(renamed.subtitle, "Colour rules · Preview");
         assert_eq!(store.profile(key, "").unwrap().name, "Kept");
 
         // Everything survives a restart, in the same order.
@@ -207,7 +207,7 @@ mod tests {
                 .iter()
                 .map(|p| p.key.as_str())
                 .collect::<Vec<_>>(),
-            ["my-game", "cookie-clicker", "cookie-clicker-2", "my-game-2"]
+            ["my-game", "test-game", "test-game-2", "my-game-2"]
         );
 
         // Delete removes the profile with its rule file; a new profile of the
@@ -216,10 +216,7 @@ mod tests {
         assert!(get(key).is_none());
         assert!(PanelGame::from_key(key).is_none());
         assert!(store.load_text(key).unwrap().is_none());
-        assert_eq!(
-            create(&store, "Cookie Clicker", "Safari").unwrap(),
-            "cookie-clicker"
-        );
+        assert_eq!(create(&store, "Test Game", "Safari").unwrap(), "test-game");
 
         // Leave the list as other tests expect it: no user profiles.
         PROFILES.write().unwrap().clear();

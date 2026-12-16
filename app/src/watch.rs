@@ -149,23 +149,22 @@ fn watch_loop(
                 && ready
                 && control.permits(frame)
                 && should_continue(duration, start.elapsed(), stop)
+                && let Some(action) = &decision.action
             {
-                if let Some(action) = &decision.action {
-                    if args.background {
-                        desktop.click_background_with_permit(&capture, action.target, |post| {
-                            control.dispatch(frame, post)
-                        })?;
-                    } else {
-                        desktop.click(&capture, action.target)?;
-                    }
-                    control.log_click(&decision.status, window_point(&capture, action.target));
-                    let now = control.elapsed().saturating_sub(active_start);
-                    game.action_completed(action, now);
-                    gate.committed(now);
-                    print_json(
-                        &json!({"event": "action", "id": action.id, "executed": true, "target": action.target}),
-                    )?;
+                if args.background {
+                    desktop.click_background_with_permit(&capture, action.target, |post| {
+                        control.dispatch(frame, post)
+                    })?;
+                } else {
+                    desktop.click(&capture, action.target)?;
                 }
+                control.log_click(&decision.status, window_point(&capture, action.target));
+                let now = control.elapsed().saturating_sub(active_start);
+                game.action_completed(action, now);
+                gate.committed(now);
+                print_json(
+                    &json!({"event": "action", "id": action.id, "executed": true, "target": action.target}),
+                )?;
             }
             Ok(())
         });

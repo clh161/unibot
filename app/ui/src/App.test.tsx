@@ -37,21 +37,21 @@ describe("profiles", () => {
     fireEvent.click(within(openMenu()).getByText("New profile"));
     const d = await dialog();
     expect(d.getByRole("heading").textContent).toBe("New profile");
-    // iPhone Mirroring is picked when it is open.
-    expect((d.getByRole("combobox") as HTMLSelectElement).value).toBe("iPhone Mirroring");
+    // The first open app is picked.
+    expect((d.getByRole("combobox") as HTMLSelectElement).value).toBe("Finder");
 
     const create = d.getByRole("button", { name: "Create profile" }) as HTMLButtonElement;
     expect(create.disabled).toBe(true);
-    fireEvent.change(d.getByLabelText("Name"), { target: { value: "  Cookie Clicker " } });
+    fireEvent.change(d.getByLabelText("Name"), { target: { value: "  Test Game " } });
     fireEvent.change(d.getByRole("combobox"), { target: { value: "Safari" } });
     expect(create.disabled).toBe(false);
     fireEvent.click(create);
 
-    await waitFor(() => expect(currentProfile()).toBe("Cookie Clicker"));
+    await waitFor(() => expect(currentProfile()).toBe("Test Game"));
     expect(document.querySelector(".modal")).toBeNull();
     const menu = openMenu();
     expect(within(menu).getByText("Colour rules · Safari")).toBeTruthy();
-    expect(within(menu).getByTitle("Edit Cookie Clicker")).toBeTruthy();
+    expect(within(menu).getByTitle("Edit Test Game")).toBeTruthy();
   });
 
   it("can type an app that has no window open", async () => {
@@ -178,8 +178,8 @@ describe("simulated backend", () => {
 
   it("gives each new profile a unique, file-safe key", async () => {
     const b = await fresh();
-    expect(await b.createProfile("Cookie Clicker!", "Safari")).toBe("cookie-clicker");
-    expect(await b.createProfile("Cookie  Clicker", "Safari")).toBe("cookie-clicker-2");
+    expect(await b.createProfile("Test Game!", "Safari")).toBe("test-game");
+    expect(await b.createProfile("Test  Game", "Safari")).toBe("test-game-2");
     expect(await b.createProfile("My game", "Safari")).toBe("my-game-2");
     expect(await b.createProfile("!!!", "Safari")).toBe("profile");
     await expect(b.createProfile("   ", "Safari")).rejects.toThrow("Give the profile a name.");
