@@ -104,7 +104,11 @@ fn region_search_clicks_where_colour_was_found() {
     assert!(decide(&mut engine, &img, 0).is_none());
     paint(&mut img, 60, 140, 10, 10, GREEN);
     let action = decide(&mut engine, &img, 0).unwrap();
-    assert!((action.target.x - (0.65 + 0.05)).abs() < 1e-9, "{:?}", action.target);
+    assert!(
+        (action.target.x - (0.65 + 0.05)).abs() < 1e-9,
+        "{:?}",
+        action.target
+    );
     assert!(
         (action.target.y - (145.0 / 200.0 + 0.01)).abs() < 1e-9,
         "{:?}",
