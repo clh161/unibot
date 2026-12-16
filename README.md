@@ -7,6 +7,8 @@ Unibot clicks macOS app windows for you, following **colour rules you build in a
 - 🛡️ **Guarded input**: every click needs two matching frames, a cooldown and a fresh capture. **Preview** mode never clicks and only logs what it would do.
 - ⚡ **Native and fast**: capture and the rule loop are Rust; the panel is [Tauri](https://tauri.app) and React in macOS's own WebView.
 
+![Unibot building a colour rule and clicking a game in iPhone Mirroring](docs/demo.gif)
+
 > ⚠️ Unibot is a general automation tool and ships no rules for any game. Many games forbid automation in their terms of service. Check them before you use Unibot with a game, and use it at your own risk.
 
 ## Quick start 🚀
