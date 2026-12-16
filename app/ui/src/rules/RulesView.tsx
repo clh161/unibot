@@ -1,14 +1,14 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { backend, isMock, type Profile } from "../backend";
 import {
-  checkItems, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, parseHex, withColor, round4, uid, ruleVerdict, screenVerdict,
-  type After, type Check, type Frame, type Outcome, type Pt, type RGB, type Rule, type RuleProfile, type RuleResult,
+  checkItems, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, parseHex, reshapeRect, withColor, withRect, round4, uid, ruleVerdict, screenVerdict,
+  type After, type Check, type Handle, type Rect, type Frame, type Outcome, type Pt, type RGB, type Rule, type RuleProfile, type RuleResult,
 } from "./model";
 import { SNAP_H, SNAP_W, blankSnapshot, decodeSnapshot, sampleSnapshots, type Snapshot } from "./snapshots";
 import "./rules.css";
 
-/** "color" re-picks the focused check's colour from the snapshot. */
-type Tool = "pick" | "region" | "target" | "color" | null;
+/** "area" redraws the focused region's area; "color" re-picks the focused check's colour from the snapshot. */
+type Tool = "pick" | "region" | "target" | "color" | "area" | null;
 type Sel = { kind: "rule" | "screen"; id: string };
 
 /**
@@ -187,6 +187,10 @@ function Editor({ owner, initial }: { owner: Profile; initial: RuleProfile }) {
       updateRule(rule.id, (r) => ({ ...r, when: { all: [...items, c] }, do: { click: { target: { found: { offset: { x: 0, y: 0 } } } } } }));
     }
   };
+  const reshape = (rect: Rect) => {
+    if (focus !== null && items[focus]) setItems(items.map((x, j) => (j === focus ? withRect(x, rect) : x)));
+    setTool(null);
+  };
   const recolor = (rgb: RGB) => {
     if (focus !== null && items[focus]) setItems(items.map((x, j) => (j === focus ? withColor(x, rgb) : x)));
     setTool(null);
@@ -270,6 +274,7 @@ function Editor({ owner, initial }: { owner: Profile; initial: RuleProfile }) {
             onFocus={setFocus}
             onAdd={addItem}
             onRecolor={recolor}
+            onReshape={reshape}
             onTarget={(pt) => rule && updateRule(rule.id, (r) => ({ ...r, do: { click: { target: { fixed: pt } } } }))}
           />
         </div>
@@ -503,6 +508,7 @@ function Stage(props: {
   onFocus: (i: number) => void;
   onAdd: (c: Check) => void;
   onRecolor: (rgb: RGB) => void;
+  onReshape: (rect: Rect) => void;
   onTarget: (pt: Pt) => void;
 }) {
   const { snap, items, focus, tool, setTool, rule, ruleResult, profile } = props;
@@ -513,6 +519,8 @@ function Stage(props: {
   const img = useRef<HTMLImageElement>(null);
   const [hover, setHover] = useState<{ x: number; y: number; rgb: RGB } | null>(null);
   const [drag, setDrag] = useState<{ a: { x: number; y: number }; b: { x: number; y: number } } | null>(null);
+  // Moving or resizing the focused region on the snapshot (window points).
+  const [shape, setShape] = useState<{ handle: Handle; a: { x: number; y: number }; from: Rect; now: Rect } | null>(null);
 
   const toPx = (e: ReactPointerEvent) => {
     const r = stage.current!.getBoundingClientRect();
@@ -574,17 +582,43 @@ function Stage(props: {
     const rgb = colorAt(snap.frame, geo.snapPoint(p.x, p.y));
     if (rgb) setHover({ ...p, rgb });
     if (drag) setDrag({ ...drag, b: p });
+    if (shape) setShape({ ...shape, now: reshapeRect(shape.from, shape.handle, p.x - shape.a.x, p.y - shape.a.y, geo.w, geo.h) });
   };
   const onDown = (e: ReactPointerEvent) => {
     const p = toPx(e);
-    if (tool === "region") {
+    const handle = (e.target as Element).getAttribute?.("data-handle") as Handle | null;
+    const inner = focused && "not" in focused ? focused.not : focused;
+    if (!tool && handle && inner && "region" in inner) {
+      // Capture on the stage so the whole drag (and its release) lands here.
+      stage.current!.setPointerCapture?.(e.pointerId);
+      const r = inner.region.rect;
+      const from = { x: Math.round(r.x * geo.w), y: Math.round(r.y * geo.h), width: Math.round(r.width * geo.w), height: Math.round(r.height * geo.h) };
+      setShape({ handle, a: p, from, now: from });
+      return;
+    }
+    if (tool === "region" || tool === "area") {
       (e.target as Element).setPointerCapture?.(e.pointerId);
       setDrag({ a: p, b: p });
     }
   };
+  const toRect = (r: Rect): Rect => ({ x: round4(r.x / geo.w), y: round4(r.y / geo.h), width: round4(r.width / geo.w), height: round4(r.height / geo.h) });
   const onUp = (e: ReactPointerEvent) => {
     const p = toPx(e);
     const pt = geo.snapPoint(p.x, p.y);
+    if (shape) {
+      const moved = shape.now.x !== shape.from.x || shape.now.y !== shape.from.y || shape.now.width !== shape.from.width || shape.now.height !== shape.from.height;
+      if (moved) props.onReshape(toRect(shape.now));
+      setShape(null);
+      return;
+    }
+    if (tool === "area" && drag) {
+      const x = Math.min(drag.a.x, p.x), y = Math.min(drag.a.y, p.y);
+      const w = Math.abs(p.x - drag.a.x) + 1, h = Math.abs(p.y - drag.a.y) + 1;
+      setDrag(null);
+      if (w < 4 || h < 4) return;
+      props.onReshape(toRect({ x, y, width: w, height: h }));
+      return;
+    }
     if (tool === "pick") {
       const rgb = colorAt(snap.frame, pt)!;
       props.onAdd({ pixel: { point: pt, rgb, tolerance: DEFAULT_TOLERANCE } });
@@ -651,6 +685,11 @@ function Stage(props: {
               🎨 Click the snapshot to set the colour check {focus + 1} searches for. Esc to cancel.
             </div>
           )}
+          {tool === "area" && focus !== null && (
+            <div className="tool-banner" role="status">
+              ⬚ Drag a new area for check {focus + 1}. Its colour stays the same. Esc to cancel.
+            </div>
+          )}
           {tool === "region" && (
             <div className="tool-banner" role="status">
               Press on the colour to search for, then drag the area. You can change the colour on the check afterwards.
@@ -659,7 +698,16 @@ function Stage(props: {
           <canvas ref={mask} width={FW} height={FH} className="mask" />
           <svg viewBox={`0 0 ${geo.w} ${geo.h}`} className="overlay">
             {items.map((c, i) => (
-              <Marker key={i} check={c} i={i} focused={focus === i} outcome={evaluate(snap.frame, c, profile)} onFocus={() => props.onFocus(i)} toolActive={!!tool} />
+              <Marker
+                key={i}
+                check={c}
+                i={i}
+                focused={focus === i}
+                outcome={evaluate(snap.frame, c, profile)}
+                onFocus={() => props.onFocus(i)}
+                toolActive={!!tool}
+                live={focus === i && shape ? shape.now : undefined}
+              />
             ))}
             {ruleResult?.found && (
               <path
@@ -706,7 +754,7 @@ function ToolButton({ tool, cur, set, label, hint }: { tool: Tool; cur: Tool; se
   );
 }
 
-function Marker({ check, i, focused, outcome, onFocus, toolActive }: { check: Check; i: number; focused: boolean; outcome: Outcome; onFocus: () => void; toolActive: boolean }) {
+function Marker({ check, i, focused, outcome, onFocus, toolActive, live }: { check: Check; i: number; focused: boolean; outcome: Outcome; onFocus: () => void; toolActive: boolean; live?: Rect }) {
   const inverted = "not" in check;
   const inner = inverted ? check.not : check;
   const cls = "marker" + (focused ? " focused" : "") + (outcome.passed ? " pass" : " fail");
@@ -723,11 +771,22 @@ function Marker({ check, i, focused, outcome, onFocus, toolActive }: { check: Ch
     );
   }
   if ("region" in inner) {
-    const r = inner.region.rect;
+    const n = inner.region.rect;
+    // Window points; while dragging, the live shape.
+    const r = live ?? { x: n.x * geo.w, y: n.y * geo.h, width: n.width * geo.w, height: n.height * geo.h };
+    const edit = focused && !toolActive;
+    const corners: [Handle, number, number][] = [
+      ["nw", r.x, r.y], ["ne", r.x + r.width, r.y], ["sw", r.x, r.y + r.height], ["se", r.x + r.width, r.y + r.height],
+    ];
     return (
-      <g className={cls} onPointerUp={(e) => { e.stopPropagation(); onFocus(); }} style={style}>
-        <rect x={r.x * geo.w} y={r.y * geo.h} width={r.width * geo.w} height={r.height * geo.h} className="region-rect" />
-        <text x={r.x * geo.w + 6} y={r.y * geo.h + 16} className="pin-label">{i + 1} region</text>
+      <g className={cls + (edit ? " editable" : "")} onPointerUp={onFocus} style={style}>
+        <rect x={r.x} y={r.y} width={r.width} height={r.height} className="region-rect" data-handle={edit ? "move" : undefined}>
+          {edit && <title>Drag to move. Drag a corner to resize.</title>}
+        </rect>
+        <text x={r.x + 6} y={r.y + 16} className="pin-label">{i + 1} region</text>
+        {edit && corners.map(([h, x, y]) => (
+          <rect key={h} x={x - 6} y={y - 6} width={12} height={12} className={"handle " + h} data-handle={h} data-testid={`handle-${h}`} />
+        ))}
       </g>
     );
   }
@@ -781,6 +840,12 @@ function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, set
             setFocus(i);
             setTool(on ? null : "color");
           }}
+          redrawing={tool === "area" && focus === i}
+          onRedraw={() => {
+            const on = tool === "area" && focus === i;
+            setFocus(i);
+            setTool(on ? null : "area");
+          }}
         />
       ))}
       <div className="add-row">
@@ -808,6 +873,8 @@ function CheckRow(props: {
   profile: RuleProfile;
   picking: boolean;
   onPickColor: () => void;
+  redrawing: boolean;
+  onRedraw: () => void;
 }) {
   const { i, check, outcome, focused, onFocus, onChange, onRemove, screens } = props;
   const why = explainCheck(props.frame, check, props.profile);
@@ -860,6 +927,7 @@ function CheckRow(props: {
           {pass}
         </div>
         <ColorField i={i} rgb={base.region.rgb} picking={props.picking} onPick={props.onPickColor} onChange={(rgb) => onChange(withColor(check, rgb))} />
+        <AreaField i={i} rect={r} onChange={(rect) => onChange(withRect(check, rect))} />
         <Tolerance value={base.region.tolerance} onChange={(t) => onChange(wrap({ region: { ...base.region, tolerance: t } }))} />
         {focused && (
           <>
@@ -912,6 +980,11 @@ function CheckRow(props: {
         </div>
       )}
       <div className="check-tools" onClick={(e) => e.stopPropagation()}>
+        {"region" in base && (
+          <button type="button" className={"mini" + (props.redrawing ? " on" : "")} title="Drag a new area on the snapshot; the colour stays" onClick={props.onRedraw}>
+            {props.redrawing ? "Drag on the snapshot…" : "Redraw area"}
+          </button>
+        )}
         <button className={"mini" + (inverted ? " on" : "")} onClick={() => onChange(inverted ? base : { not: base })}>
           {inverted ? "Inverted" : "Invert"}
         </button>
@@ -935,6 +1008,40 @@ function ColorSwatch({ i, rgb, picking, onPick }: { i: number; rgb: RGB; picking
         onPick();
       }}
     />
+  );
+}
+
+/** Area row: whole-point X/Y/W/H, kept inside the window. */
+function AreaField({ i, rect, onChange }: { i: number; rect: Rect; onChange: (r: Rect) => void }) {
+  const geo = useGeo();
+  const px = { x: Math.round(rect.x * geo.w), y: Math.round(rect.y * geo.h), width: Math.round(rect.width * geo.w), height: Math.round(rect.height * geo.h) };
+  const set = (k: keyof Rect, v: number) => {
+    const n = { ...px, [k]: Math.round(v) };
+    n.x = Math.min(Math.max(0, n.x), geo.w - 4);
+    n.y = Math.min(Math.max(0, n.y), geo.h - 4);
+    n.width = Math.min(Math.max(4, n.width), geo.w - n.x);
+    n.height = Math.min(Math.max(4, n.height), geo.h - n.y);
+    onChange({ x: round4(n.x / geo.w), y: round4(n.y / geo.h), width: round4(n.width / geo.w), height: round4(n.height / geo.h) });
+  };
+  const box = (k: keyof Rect, label: string) => (
+    <label className="area-num">
+      <em>{label}</em>
+      <input
+        type="number"
+        aria-label={`${label} of check ${i + 1}`}
+        value={px[k]}
+        onChange={(e) => e.target.value !== "" && set(k, Number(e.target.value))}
+      />
+    </label>
+  );
+  return (
+    <div className="color-field area-field" onClick={(e) => e.stopPropagation()}>
+      <span>Area</span>
+      {box("x", "X")}
+      {box("y", "Y")}
+      {box("width", "W")}
+      {box("height", "H")}
+    </div>
   );
 }
 

@@ -207,3 +207,14 @@ option { background: var(--bg); }
 .bench-row > span:nth-child(2) { white-space: nowrap; }
 .bench-row .faint { text-align: right; line-height: 1.3; }
 .row .field.inline input[type="number"] { width: 56px; }
+/* Region editing on the snapshot: drag the box to move, a corner to resize. */
+.overlay .marker.editable .region-rect { cursor: move; }
+.overlay .handle { fill: white; stroke: var(--accent); stroke-width: 2; }
+.overlay .handle.nw, .overlay .handle.se { cursor: nwse-resize; }
+.overlay .handle.ne, .overlay .handle.sw { cursor: nesw-resize; }
+.stage.tool-area { cursor: crosshair; }
+.area-field { flex-wrap: wrap; gap: 6px; }
+.area-num { display: inline-flex; align-items: center; gap: 3px; }
+.area-num em { font-style: normal; color: var(--faint); font-size: 11px; }
+.area-num input { width: 44px; padding: 2px 4px; appearance: textfield; -moz-appearance: textfield; border-radius: 6px; border: 1px solid var(--card-border); background: transparent; color: inherit; font-family: var(--mono); font-size: 12px; }
+.area-num input::-webkit-inner-spin-button, .area-num input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
