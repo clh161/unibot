@@ -999,7 +999,7 @@ function RuleEditor(props: {
             onChange={(e) => {
               const k = e.target.value;
               if (k === "nothing") setThen("nothing");
-              else if (k === "wait") setThen({ wait: { ms: 1000 } });
+              else if (k === "wait") setThen({ wait: { ms: 0 } });
               else setThen({ waitUntil: { check: { screen: { id: profile.screens[0]?.id ?? "" } }, timeoutMs: 3000 } });
             }}
           >
