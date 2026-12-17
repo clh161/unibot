@@ -5,12 +5,16 @@
 //! first one whose checks pass. The usual two-frame [`unibot_core::ActionGate`]
 //! still confirms every click before it is sent.
 mod eval;
+mod explain;
 mod live;
 mod model;
 mod store;
 mod versions;
 
 pub use eval::{FrameEvaluator, Outcome};
+pub use explain::{
+    ColourSearch, Explain, FrameTest, RuleTest, explain, find_colour, pixel_at, test_frame,
+};
 pub use live::{LiveRules, rules_status, runnable};
 pub use model::{After, Check, Rule, RuleAction, RuleProfile, Screen, Target};
 pub use store::{
