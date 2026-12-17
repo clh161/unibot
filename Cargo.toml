@@ -13,3 +13,13 @@ anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 unibot-core = { path = "crates/core" }
+
+# The app is usually run with `cargo run` (a debug build). Optimise the crates
+# that touch every pixel of every frame so a debug build still checks the
+# screen at full speed; the app's own code stays quick to rebuild.
+[profile.dev.package.unibot-core]
+opt-level = 2
+[profile.dev.package.unibot-rules]
+opt-level = 2
+[profile.dev.package.unibot-platform-macos]
+opt-level = 2

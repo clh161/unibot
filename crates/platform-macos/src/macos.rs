@@ -5,13 +5,20 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use enigo::{Button, Coordinate, Direction, Enigo, Mouse, Settings};
 use image::RgbaImage;
-use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFString};
-use objc2_core_graphics::{CGEvent, CGWindowListCopyWindowInfo, CGWindowListOption};
-use std::collections::HashMap;
+use objc2_app_kit::NSWorkspace;
+use objc2_core_foundation::{
+    CFDictionary, CFNumber, CFNumberType, CFString, CGPoint, CGRect, CGSize,
+};
+#[allow(deprecated)]
+use objc2_core_graphics::CGWindowListCreateImage;
+use objc2_core_graphics::{
+    CGDataProvider, CGEvent, CGImage, CGRectMakeWithDictionaryRepresentation, CGWindowImageOption,
+    CGWindowListCopyWindowInfo, CGWindowListOption,
+};
+use objc2_foundation::{NSNumber, NSString};
 use std::ffi::c_void;
 use std::{sync::atomic::AtomicBool, time::Instant};
 use unibot_core::{Point, WindowGeometry};
-use xcap::Window;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -232,39 +239,121 @@ pub struct Desktop {
     input: Option<Enigo>,
 }
 
-fn window_metadata() -> Result<Vec<WindowOrderEntry>> {
+/// One window as WindowServer lists it.
+struct Listed {
+    id: u32,
+    pid: u32,
+    layer: i32,
+    app: Option<String>,
+    title: Option<String>,
+    geometry: Option<WindowGeometry>,
+    shared: bool,
+}
+
+impl Listed {
+    /// Windows the app can see and capture, as `Desktop::windows` lists them.
+    fn capturable(&self) -> bool {
+        self.shared
+            && self.title.is_some()
+            && !(self.title.as_deref() == Some("StatusIndicator")
+                && self.app.as_deref() == Some("Window Server"))
+    }
+
+    fn info(&self, focused: Option<u32>) -> Option<WindowInfo> {
+        Some(WindowInfo {
+            id: self.id,
+            pid: self.pid,
+            layer: self.layer,
+            app: self.app.clone()?,
+            title: self.title.clone()?,
+            geometry: self.geometry?,
+            focused: focused == Some(self.pid),
+        })
+    }
+}
+
+/// Every on-screen window, front to back, from a single WindowServer query.
+/// Reading each property with its own query (as xcap does) cost about 4 ms
+/// per window lookup, several times per frame.
+fn list_windows() -> Result<Vec<Listed>> {
     // SAFETY: CoreGraphics returns CFDictionary entries with documented
-    // CFNumber values for kCGWindowNumber and kCGWindowLayer. All references
-    // stay within the retained array's lifetime; no pointers are retained.
+    // CFNumber, CFString and bounds-dictionary values. All references stay
+    // within the retained array's lifetime; no pointers are retained.
     unsafe {
         let list = CGWindowListCopyWindowInfo(
             CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
             0,
         )
-        .context("Could not read window layers")?;
-        let mut windows = Vec::new();
+        .context("Could not read the window list")?;
+        let keys = [
+            "kCGWindowNumber",
+            "kCGWindowOwnerPID",
+            "kCGWindowLayer",
+            "kCGWindowOwnerName",
+            "kCGWindowName",
+            "kCGWindowBounds",
+            "kCGWindowSharingState",
+        ]
+        .map(CFString::from_str);
+        let [
+            number_key,
+            pid_key,
+            layer_key,
+            owner_key,
+            name_key,
+            bounds_key,
+            sharing_key,
+        ] = keys
+            .each_ref()
+            .map(|key| (key.as_ref() as *const CFString).cast::<c_void>());
+        let mut windows = Vec::with_capacity(list.count() as usize);
         for index in 0..list.count() {
-            let dictionary = &*(list.value_at_index(index) as *const CFDictionary);
-            let number = |name: &str| -> Option<i32> {
-                let key = CFString::from_str(name);
-                let raw = dictionary.value((key.as_ref() as *const CFString).cast());
+            let dictionary = list.value_at_index(index) as *const CFDictionary;
+            if dictionary.is_null() {
+                continue;
+            }
+            let dictionary = &*dictionary;
+            let value = |key: *const c_void| dictionary.value(key);
+            let number = |name: *const c_void| -> Option<i32> {
+                let raw = value(name);
                 if raw.is_null() {
                     return None;
                 }
-                let mut value: i32 = 0;
+                let mut number: i32 = 0;
                 (&*(raw as *const CFNumber))
-                    .value(CFNumberType::IntType, (&mut value as *mut i32).cast())
-                    .then_some(value)
+                    .value(CFNumberType::IntType, (&mut number as *mut i32).cast())
+                    .then_some(number)
             };
-            if let (Some(id), Some(pid), Some(layer)) = (
-                number("kCGWindowNumber"),
-                number("kCGWindowOwnerPID"),
-                number("kCGWindowLayer"),
-            ) {
-                windows.push(WindowOrderEntry {
+            let text = |name: *const c_void| -> Option<String> {
+                let raw = value(name);
+                (!raw.is_null()).then(|| (&*(raw as *const CFString)).to_string())
+            };
+            let geometry = {
+                let raw = value(bounds_key);
+                let mut rect = CGRect::default();
+                (!raw.is_null()
+                    && CGRectMakeWithDictionaryRepresentation(
+                        Some(&*(raw as *const CFDictionary)),
+                        &mut rect,
+                    ))
+                .then_some(WindowGeometry {
+                    x: rect.origin.x as i32,
+                    y: rect.origin.y as i32,
+                    width: rect.size.width as u32,
+                    height: rect.size.height as u32,
+                })
+            };
+            if let (Some(id), Some(pid), Some(layer)) =
+                (number(number_key), number(pid_key), number(layer_key))
+            {
+                windows.push(Listed {
                     id: id as u32,
                     pid: pid as u32,
                     layer,
+                    app: text(owner_key),
+                    title: text(name_key),
+                    geometry,
+                    shared: number(sharing_key).is_some_and(|state| state != 0),
                 });
             }
         }
@@ -272,41 +361,87 @@ fn window_metadata() -> Result<Vec<WindowOrderEntry>> {
     }
 }
 
-fn window_layers() -> Result<HashMap<u32, i32>> {
-    Ok(window_metadata()?
-        .into_iter()
-        .map(|window| (window.id, window.layer))
-        .collect())
+fn window_order(windows: &[Listed]) -> Vec<WindowOrderEntry> {
+    windows
+        .iter()
+        .map(|window| WindowOrderEntry {
+            id: window.id,
+            pid: window.pid,
+            layer: window.layer,
+        })
+        .collect()
 }
 
-fn info(window: &Window) -> Result<WindowInfo> {
-    let id = window.id()?;
-    let pid = window.pid()?;
-    Ok(WindowInfo {
-        id,
-        pid,
-        layer: *window_layers()?.get(&id).context("window disappeared")?,
-        app: window.app_name()?,
-        title: window.title()?,
-        geometry: WindowGeometry {
-            x: window.x()?,
-            y: window.y()?,
-            width: window.width()?,
-            height: window.height()?,
-        },
-        focused: if accessibility_allowed() {
-            focused_pid() == Some(pid)
-        } else {
-            window.is_focused()?
-        },
-    })
+/// The app with keyboard focus: from Accessibility when allowed, which also
+/// works in processes without an AppKit run loop, else from AppKit.
+fn focus_reading() -> Option<u32> {
+    if accessibility_allowed() {
+        return focused_pid();
+    }
+    // `activeApplication` is deprecated, but unlike `frontmostApplication` it
+    // is current in a process that started before the focus changed.
+    #[allow(deprecated)]
+    let active = NSWorkspace::sharedWorkspace().activeApplication()?;
+    let pid = active.valueForKey(&NSString::from_str("NSApplicationProcessIdentifier"))?;
+    Some(pid.downcast::<NSNumber>().ok()?.intValue() as u32)
 }
 
-fn find(id: u32) -> Result<Window> {
-    Window::all()?
-        .into_iter()
-        .find(|window| window.id().ok() == Some(id))
-        .with_context(|| format!("Window {id} is not visible; reopen it and run `windows` again"))
+fn not_visible(id: u32) -> anyhow::Error {
+    anyhow::anyhow!("Window {id} is not visible; reopen it and run `windows` again")
+}
+
+/// Window `id` and the list it was read from, from one query.
+fn info_with_order(id: u32) -> Result<(WindowInfo, Vec<Listed>)> {
+    let windows = list_windows()?;
+    let info = windows
+        .iter()
+        .find(|window| window.id == id && window.capturable())
+        .and_then(|window| window.info(focus_reading()))
+        .ok_or_else(|| not_visible(id))?;
+    Ok((info, windows))
+}
+
+fn info(id: u32) -> Result<WindowInfo> {
+    Ok(info_with_order(id)?.0)
+}
+
+/// One screenshot of a window. macOS takes about 20 ms for this whatever
+/// the size, so the bot loop takes one per check and nothing else slow.
+fn screenshot(window: &WindowInfo) -> Result<RgbaImage> {
+    let g = window.geometry;
+    let rect = CGRect::new(
+        CGPoint::new(f64::from(g.x), f64::from(g.y)),
+        CGSize::new(f64::from(g.width), f64::from(g.height)),
+    );
+    #[allow(deprecated)]
+    let image = CGWindowListCreateImage(
+        rect,
+        CGWindowListOption::OptionIncludingWindow,
+        window.id,
+        CGWindowImageOption::Default,
+    )
+    .context("Could not capture the window")?;
+    let width = CGImage::width(Some(&image));
+    let height = CGImage::height(Some(&image));
+    let stride = CGImage::bytes_per_row(Some(&image));
+    let data = CGDataProvider::data(CGImage::data_provider(Some(&image)).as_deref())
+        .context("Could not read the window picture")?;
+    let bytes = data.to_vec();
+    ensure!(
+        width > 0 && stride >= width * 4 && bytes.len() >= stride * height,
+        "captured image is empty"
+    );
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for row in bytes.chunks_exact(stride).take(height) {
+        rgba.extend(
+            row[..width * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|bgra| [bgra[2], bgra[1], bgra[0], bgra[3]]),
+        );
+    }
+    RgbaImage::from_raw(width as u32, height as u32, rgba).context("Invalid window picture")
 }
 
 impl Desktop {
@@ -316,7 +451,7 @@ impl Desktop {
             accessibility_allowed(),
             "--focus requires computer-control permission for the launching app"
         );
-        let window = info(&find(id)?)?;
+        let window = info(id)?;
         let key = CFString::from_str("AXFrontmost");
         // SAFETY: A valid process ID identifies the selected application. AX
         // owns no input refs; the application object is released by OwnedCf.
@@ -342,9 +477,11 @@ impl Desktop {
             screen_recording_allowed(),
             "Screen Recording permission is required. Enable the launching app as listed in System Settings (Unibot, your IDE or Terminal) in Privacy & Security > Screen & System Audio Recording, then restart it"
         );
-        Ok(Window::all()?
+        let focused = focus_reading();
+        Ok(list_windows()?
             .iter()
-            .filter_map(|window| info(window).ok())
+            .filter(|window| window.capturable())
+            .filter_map(|window| window.info(focused))
             .filter(|window| {
                 window.layer == 0 && window.geometry.width > 80 && window.geometry.height > 80
             })
@@ -356,13 +493,18 @@ impl Desktop {
             screen_recording_allowed(),
             "Screen Recording permission is missing; enable it for the launching app in System Settings > Privacy & Security"
         );
-        let window = find(id)?;
-        let before = info(&window)?;
+        let before = info(id)?;
         let captured_at = Instant::now();
-        let image = window
-            .capture_image()
-            .context("Could not capture the window")?;
-        let after = info(&window)?;
+        let image = screenshot(&before)?;
+        Self::finish_capture(before, image, captured_at)
+    }
+
+    fn finish_capture(
+        before: WindowInfo,
+        image: RgbaImage,
+        captured_at: Instant,
+    ) -> Result<Capture> {
+        let after = info(before.id)?;
         ensure!(
             before.geometry == after.geometry,
             "window moved during capture; try again"
@@ -376,7 +518,7 @@ impl Desktop {
     }
 
     fn recheck(capture: &Capture) -> Result<()> {
-        let current = info(&find(capture.window.id)?)?;
+        let current = info(capture.window.id)?;
         validate_click(&capture.window, &current, capture.captured_at.elapsed())?;
         // xcap focus is process-wide. Also require the selected window to be
         // the first sizeable window in z-order, rejecting app dialogs/overlays.
@@ -389,9 +531,9 @@ impl Desktop {
     }
 
     fn recheck_background(capture: &Capture) -> Result<WindowInfo> {
-        let current = info(&find(capture.window.id)?)?;
+        let (current, windows) = info_with_order(capture.window.id)?;
         validate_background_click(&capture.window, &current, capture.captured_at.elapsed())?;
-        validate_background_window_order(&current, &window_metadata()?)?;
+        validate_background_window_order(&current, &window_order(&windows))?;
         ensure!(!escape_pressed(), "Escape pressed; input stopped");
         Ok(current)
     }

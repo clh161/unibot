@@ -121,6 +121,10 @@ pub enum Command {
     },
 }
 
+/// The default floor between screen checks. A check itself takes about
+/// 20 ms, so this rarely binds; it stops a runaway loop.
+pub const DEFAULT_INTERVAL_MS: u64 = 10;
+
 /// How the panel's worker watches a profile's window.
 #[derive(Clone)]
 pub struct WatchArgs {
@@ -133,7 +137,7 @@ pub struct WatchArgs {
     pub forever: bool,
     /// Automatically stop after this many seconds unless `forever`.
     pub seconds: u64,
-    /// Target interval between screen checks; capture may take longer.
+    /// Shortest time between two screen checks; a check can take longer.
     pub interval_ms: u64,
 }
 
@@ -145,7 +149,7 @@ impl WatchArgs {
             background: true,
             forever: true,
             seconds: 60,
-            interval_ms: 50,
+            interval_ms: DEFAULT_INTERVAL_MS,
         }
     }
 }
