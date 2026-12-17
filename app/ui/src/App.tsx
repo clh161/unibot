@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { backend, isMock, type ActivityEvent, type AiSetup, type PanelView, type Permission, type Profile } from "./backend";
+import { backend, isMock, type ActivityEvent, type PanelView, type Permission, type Profile } from "./backend";
 import RulesView from "./rules/RulesView";
+import { AiView } from "./AiView";
 
-type Tab = "control" | "rules";
+type Tab = "control" | "rules" | "ai";
 
 const POLL_MS = 100;
 /** macOS draws its traffic lights over the panel (overlay title bar); Windows keeps a normal title bar. */
@@ -282,104 +283,6 @@ function ProfileDialog({ edit, selected, running, onClose, onDone }: {
   );
 }
 
-/** Connect an AI client to `unibot mcp`, with this app's real path filled in. */
-function ConnectAiDialog({ onClose }: { onClose: () => void }) {
-  const [setup, setSetup] = useState<AiSetup | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
-  const [armed, setArmed] = useState(false);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    backend.aiSetup().then(setSetup).catch((e) => setError(String(e)));
-  }, []);
-  useEffect(() => {
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", esc);
-    return () => window.removeEventListener("keydown", esc);
-  }, [onClose]);
-  useEffect(() => {
-    if (!armed) return;
-    const t = window.setTimeout(() => setArmed(false), 3000);
-    return () => window.clearTimeout(t);
-  }, [armed]);
-  const copy = (what: string, text: string) => {
-    navigator.clipboard
-      ?.writeText(text)
-      .then(() => setCopied(what))
-      .catch(() => setError("Cannot copy: select the text and copy it instead."));
-  };
-  const addToDesktop = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      setSetup(await backend.connectClaudeDesktop());
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-      setArmed(false);
-    }
-  };
-
-  return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal connect-ai" role="dialog" aria-label="Connect AI">
-        <h2>Connect AI</h2>
-        <p className="modal-sub">
-          Claude can read and edit your profiles and rules, capture the game window, and test rules on snapshots.
-          It cannot click: only Unibot clicks, and only after you press Run. Everything stays on this computer.
-        </p>
-        {!setup && !error && <p className="modal-sub">Loading…</p>}
-        {setup && (
-          <>
-            <section className="ai-client">
-              <h3>Claude Code</h3>
-              <p className="modal-sub">Run this once in a terminal:</p>
-              <pre className="ai-code">{setup.claudeCode}</pre>
-              <button type="button" className="btn-small" onClick={() => copy("code", setup.claudeCode)}>
-                {copied === "code" ? "Copied" : "Copy"}
-              </button>
-            </section>
-            <section className="ai-client">
-              <h3>Claude Desktop</h3>
-              {setup.desktopConnected ? (
-                <p className="modal-sub ai-done">Added. Restart Claude Desktop if it was open, then ask it about your Unibot rules.</p>
-              ) : (
-                <>
-                  <p className="modal-sub">
-                    Add this under <code>mcpServers</code> in <code>{setup.desktopConfig}</code>, or let Unibot add it:
-                  </p>
-                  <pre className="ai-code">{setup.desktopEntry}</pre>
-                  <div className="modal-actions">
-                    <button type="button" className="btn-small" onClick={() => copy("desktop", setup.desktopEntry)}>
-                      {copied === "desktop" ? "Copied" : "Copy"}
-                    </button>
-                    <button
-                      type="button"
-                      className={"btn-small primary-blue" + (armed ? " armed" : "")}
-                      disabled={busy}
-                      onClick={() => (armed ? addToDesktop() : setArmed(true))}
-                    >
-                      {armed ? "Click again to change Claude Desktop's settings" : "Add to Claude Desktop"}
-                    </button>
-                  </div>
-                </>
-              )}
-            </section>
-          </>
-        )}
-        {error && <div className="modal-error">{error}</div>}
-        <div className="modal-actions">
-          <span className="spacer" />
-          <button type="button" className="btn-small" onClick={onClose}>
-            Done
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function ago(secs: number) {
   if (secs < 60) return `${secs}s`;
   const m = Math.floor(secs / 60);
@@ -600,7 +503,6 @@ export default function App() {
   const { view, error, refresh } = usePanel();
   const [tab, setTab] = useState<Tab>(() => (new URLSearchParams(location.search).has("rules") ? "rules" : "control"));
   const [dialog, setDialog] = useState<{ edit?: Profile } | null>(null);
-  const [connectAi, setConnectAi] = useState(false);
   const picked = useRef(false);
   const pickTab = (t: Tab) => {
     picked.current = true;
@@ -613,7 +515,7 @@ export default function App() {
     backend
       .settings()
       .then((s) => {
-        if (picked.current || (s.lastTab !== "rules" && s.lastTab !== "control")) return;
+        if (picked.current || (s.lastTab !== "rules" && s.lastTab !== "control" && s.lastTab !== "ai")) return;
         setTab(s.lastTab);
       })
       .catch(() => {});
@@ -651,11 +553,11 @@ export default function App() {
         <nav className="tabs" aria-label="View">
           <button className={tab === "control" ? "on" : ""} onClick={() => pickTab("control")}>Control</button>
           <button className={tab === "rules" ? "on" : ""} onClick={() => pickTab("rules")}>Rules</button>
+          <button className={"tab-ai" + (tab === "ai" ? " on" : "")} onClick={() => pickTab("ai")}>
+            <SparkIcon /> AI
+          </button>
         </nav>
         <div className="top-actions">
-          <button className="icon-btn ai-btn" title="Connect AI: let Claude write and test rules" aria-label="Connect AI" onClick={() => setConnectAi(true)}>
-            <SparkIcon />
-          </button>
           <RunButtons view={view} onRun={() => act(() => backend.run())} onPause={() => act(() => backend.pause())} />
           <span className={"mode " + (view.preview ? "mode-preview" : "mode-live")} title={view.preview ? "Preview: no clicks are sent" : undefined}>
             {view.preview ? <>Preview<span className="mode-more"> · no clicks</span></> : "Live"}
@@ -663,10 +565,11 @@ export default function App() {
         </div>
       </header>
 
-      {connectAi && <ConnectAiDialog onClose={() => setConnectAi(false)} />}
-      {tab === "rules" ? (
+      {tab === "ai" ? (
+        <AiView />
+      ) : tab === "rules" ? (
         view.profiles.length ? (
-          <RulesView key={view.profile} owner={view.profiles.find((p) => p.key === view.profile) ?? view.profiles[0]} />
+          <RulesView key={view.profile} onAskAi={() => pickTab("ai")} owner={view.profiles.find((p) => p.key === view.profile) ?? view.profiles[0]} />
         ) : (
           <section className="rules"><div className="empty">Make a profile first: open the Control tab and pick New profile.</div></section>
         )

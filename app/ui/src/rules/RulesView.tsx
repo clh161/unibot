@@ -53,7 +53,7 @@ function useGeo() {
 }
 
 /** Remount per panel profile (key={owner.key}) so each keeps its own rules. */
-export default function RulesView({ owner }: { owner: Profile }) {
+export default function RulesView({ owner, onAskAi }: { owner: Profile; onAskAi?: () => void }) {
   const profileKey = owner.key;
   const [loaded, setLoaded] = useState<{ profile: RuleProfile; revision: string } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -66,13 +66,13 @@ export default function RulesView({ owner }: { owner: Profile }) {
   if (!loaded) {
     return <section className="rules"><div className="empty">{loadError ? `Cannot load rules: ${loadError}` : "Loading rules…"}</div></section>;
   }
-  return <Editor owner={owner} initial={loaded.profile} initialRevision={loaded.revision} />;
+  return <Editor owner={owner} initial={loaded.profile} initialRevision={loaded.revision} onAskAi={onAskAi} />;
 }
 
 /** How often the Rules tab looks for changes made outside it (an AI client). */
 export const OUTSIDE_POLL_MS = 1000;
 
-function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: RuleProfile; initialRevision: string }) {
+function Editor({ owner, initial, initialRevision, onAskAi }: { owner: Profile; initial: RuleProfile; initialRevision: string; onAskAi?: () => void }) {
   const profileKey = owner.key;
   // The browser preview's sample profile comes with drawn sample snapshots.
   const demo = isMock && profileKey === "sample-idle-game";
@@ -306,6 +306,11 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
           )}
         </div>
         <div className="bar-actions">
+          {onAskAi && (
+            <button className="chip-btn chip-ai" title="Let Claude write and test these rules" onClick={onAskAi}>
+              ✳ Write rules with AI
+            </button>
+          )}
           <button className="chip-btn" onClick={() => setShowJson(true)}>JSON</button>
           <button
             className={"chip-btn" + (reset.armed ? " danger-armed" : "")}

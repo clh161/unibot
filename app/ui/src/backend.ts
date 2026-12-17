@@ -95,7 +95,7 @@ export interface AiSetup {
 export interface Backend {
   view(): Promise<PanelView>;
   settings(): Promise<PanelSettings>;
-  saveTab(tab: "control" | "rules"): Promise<void>;
+  saveTab(tab: "control" | "rules" | "ai"): Promise<void>;
   /** Remember the snapshot shown in a profile's Rules tab (null forgets it). */
   saveSnapshotChoice(key: string, id: string | null): Promise<void>;
   run(): Promise<void>;
