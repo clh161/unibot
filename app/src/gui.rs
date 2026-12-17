@@ -23,7 +23,8 @@ use unibot_platform::{Desktop, accessibility_allowed, screen_recording_allowed};
 #[cfg(target_os = "macos")]
 use unibot_platform::{request_accessibility, request_screen_recording};
 use unibot_rules::{
-    LiveRules, PanelSettings, RuleStore, SnapshotMeta, rules_status, start_profile,
+    LiveRules, PanelSettings, RuleStore, SavedRules, SnapshotMeta, StaleRevision, rules_status,
+    start_profile,
 };
 /// The profile picked last time, from `settings.json` beside the profiles
 /// (or, once, from the old macOS preferences key).
@@ -215,6 +216,9 @@ impl PanelState {
 
 #[tauri::command]
 fn panel_view(state: State<'_, PanelState>) -> PanelView {
+    if let Ok(store) = RuleStore::default_location() {
+        custom::refresh_if_changed(&store);
+    }
     state.view()
 }
 
@@ -361,12 +365,7 @@ fn delete_profile(state: State<'_, PanelState>, key: String) -> Result<(), Strin
         }
         save_profile(next);
     }
-    let store = store()?;
-    custom::delete(&store, &key).map_err(|e| format!("{e:#}"))?;
-    if let Err(error) = store.forget_profile(&key) {
-        eprintln!("Cannot forget deleted profile's settings: {error:#}");
-    }
-    Ok(())
+    custom::delete(&store()?, &key).map_err(|e| format!("{e:#}"))
 }
 
 fn panel_game(key: &str) -> Result<PanelGame, String> {
@@ -377,27 +376,60 @@ fn store() -> Result<RuleStore, String> {
     RuleStore::default_location().map_err(|error| format!("{error:#}"))
 }
 
+/// A rule file and the revision it was read at.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RulesText {
+    json: String,
+    revision: String,
+}
+
 /// The profile's saved rule file, or an empty one.
 #[tauri::command]
-async fn rules_load(key: String) -> Result<String, String> {
+async fn rules_load(key: String) -> Result<RulesText, String> {
     off_main(move || {
         let game = panel_game(&key)?;
-        Ok(store()?
-            .load_text(game.key())
-            .map_err(|error| format!("{error:#}"))?
-            .unwrap_or_else(|| game.starter_rules()))
+        let (text, revision) = store()?
+            .load_with_revision(game.key())
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(RulesText {
+            json: text.unwrap_or_else(|| game.starter_rules()),
+            revision,
+        })
     })
     .await
 }
 
-/// Saves the Rules tab's profile. Returns the rules the bot will skip.
+/// The rule file's current revision, polled by the Rules tab so it notices
+/// changes made outside it (an AI client, or the file edited by hand).
 #[tauri::command]
-async fn rules_save(key: String, json: String) -> Result<Vec<String>, String> {
+async fn rules_revision(key: String) -> Result<String, String> {
     off_main(move || {
         let game = panel_game(&key)?;
         store()?
-            .save_text(game.key(), &json)
+            .revision(game.key())
             .map_err(|error| format!("{error:#}"))
+    })
+    .await
+}
+
+/// Saves the Rules tab's profile unless the file changed since
+/// `expected_revision` (then the error starts with `stale:`). Returns the new
+/// revision and the rules the bot will skip.
+#[tauri::command]
+async fn rules_save(
+    key: String,
+    json: String,
+    expected_revision: Option<String>,
+) -> Result<SavedRules, String> {
+    off_main(move || {
+        let game = panel_game(&key)?;
+        store()?
+            .save_rules(game.key(), &json, expected_revision.as_deref())
+            .map_err(|error| match error.downcast_ref::<StaleRevision>() {
+                Some(stale) => format!("stale: {stale}"),
+                None => format!("{error:#}"),
+            })
     })
     .await
 }
@@ -701,6 +733,7 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
             update_profile,
             delete_profile,
             rules_load,
+            rules_revision,
             rules_save,
             snapshot_list,
             snapshot_capture,

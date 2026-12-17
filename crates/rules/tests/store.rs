@@ -396,3 +396,199 @@ fn tab_and_snapshot_choices_are_remembered_and_forgotten_with_the_profile() {
     assert_eq!(settings.last_tab.as_deref(), Some("rules"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn one_rule(id: &str) -> String {
+    format!(
+        r#"{{"name":"P","rules":[{{"id":"{id}","name":"{id}","when":{{"pixel":{{"point":{{"x":0.5,"y":0.5}},"rgb":[1,2,3]}}}},"do":{{"click":{{"target":{{"fixed":{{"x":0.5,"y":0.5}}}}}}}}}}]}}"#
+    )
+}
+
+#[test]
+fn a_write_from_a_stale_revision_is_refused_and_changes_nothing() {
+    use unibot_rules::{NO_REVISION, StaleRevision};
+    let (store, dir) = temp_store("stale");
+    assert_eq!(store.revision("game").unwrap(), NO_REVISION);
+    let first = store
+        .save_rules("game", &one_rule("a"), Some(NO_REVISION))
+        .unwrap();
+    assert_ne!(first.revision, NO_REVISION);
+    assert_eq!(store.revision("game").unwrap(), first.revision);
+
+    // Someone else (an AI client) saves on top of the same revision.
+    let theirs = store
+        .save_rules("game", &one_rule("b"), Some(&first.revision))
+        .unwrap();
+    // The Rules tab, still on the first revision, is refused.
+    let error = store
+        .save_rules("game", &one_rule("c"), Some(&first.revision))
+        .unwrap_err();
+    let stale = error.downcast_ref::<StaleRevision>().expect("stale error");
+    assert_eq!(stale.current, theirs.revision);
+    assert!(error.to_string().contains("Reload"), "{error}");
+    assert_eq!(store.profile("game", "").unwrap().rules[0].id, "b");
+
+    // Without a revision (Keep mine) the write goes through.
+    store.save_rules("game", &one_rule("c"), None).unwrap();
+    assert_eq!(store.profile("game", "").unwrap().rules[0].id, "c");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_same_profile_saved_twice_keeps_its_revision_and_makes_no_backup() {
+    let (store, dir) = temp_store("same");
+    let a = store.save_rules("game", &one_rule("a"), None).unwrap();
+    // Key order and spacing do not matter: the file is written canonically.
+    let spaced = one_rule("a").replace(',', ", ");
+    let b = store
+        .save_rules("game", &spaced, Some(&a.revision))
+        .unwrap();
+    assert_eq!(a.revision, b.revision);
+    assert!(store.backups("game").unwrap().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn every_change_is_backed_up_capped_and_restorable() {
+    let (store, dir) = temp_store("backups");
+    store.save_rules("game", &one_rule("r0"), None).unwrap();
+    let total = RuleStore::BACKUPS_KEPT + 5;
+    for n in 1..=total {
+        store
+            .save_rules("game", &one_rule(&format!("r{n}")), None)
+            .unwrap();
+    }
+    let backups = store.backups("game").unwrap();
+    assert_eq!(backups.len(), RuleStore::BACKUPS_KEPT);
+    // Newest first: the newest backup holds the rules from just before the last save.
+    let newest = &backups[0];
+    assert_eq!(newest.rules, 1);
+    let text = store.backup_text("game", &newest.id).unwrap();
+    assert!(text.contains(&format!("r{}", total - 1)), "{text}");
+    let oldest = backups.last().unwrap();
+    let text = store.backup_text("game", &oldest.id).unwrap();
+    assert!(text.contains("\"r5\""), "{text}");
+
+    // Restoring is a normal write, refused when stale and itself backed up.
+    assert!(
+        store
+            .restore_backup("game", &newest.id, Some("not-current"))
+            .is_err()
+    );
+    let current = store.revision("game").unwrap();
+    store
+        .restore_backup("game", &newest.id, Some(&current))
+        .unwrap();
+    assert_eq!(
+        store.profile("game", "").unwrap().rules[0].id,
+        format!("r{}", total - 1)
+    );
+    let after = store.backups("game").unwrap();
+    assert!(
+        store
+            .backup_text("game", &after[0].id)
+            .unwrap()
+            .contains(&format!("\"r{total}\""))
+    );
+    assert!(store.backup_text("game", "../x").is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn edits_from_many_threads_are_never_lost() {
+    use unibot_rules::{Rule, StaleRevision};
+    let (store, dir) = temp_store("threads");
+    store.save_rules("game", &one_rule("seed"), None).unwrap();
+    let template: Rule = RuleProfile::from_json(&one_rule("x")).unwrap().rules[0].clone();
+    std::thread::scope(|scope| {
+        for t in 0..4 {
+            let store = store.clone();
+            let template = template.clone();
+            scope.spawn(move || {
+                for n in 0..10 {
+                    // Read-modify-write, retrying when someone else got there first.
+                    loop {
+                        let current = store.revision("game").unwrap();
+                        let result = store.edit_rules("game", Some(&current), |profile| {
+                            let mut rule = template.clone();
+                            rule.id = format!("t{t}-{n}");
+                            profile.rules.push(rule);
+                            Ok(())
+                        });
+                        match result {
+                            Ok(_) => break,
+                            Err(e) if e.downcast_ref::<StaleRevision>().is_some() => continue,
+                            Err(e) => panic!("{e:#}"),
+                        }
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(store.profile("game", "").unwrap().rules.len(), 41);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn profiles_are_made_renamed_and_deleted_to_the_trash() {
+    let (store, dir) = temp_store("profile-crud");
+    let made = store.create_profile("  Tower Game ", " Safari ").unwrap();
+    assert_eq!(
+        (
+            made.key.as_str(),
+            made.title.as_str(),
+            made.window_app.as_str()
+        ),
+        ("tower-game", "Tower Game", "Safari")
+    );
+    // The starter profile is kept alongside the new one.
+    let keys = |store: &RuleStore| {
+        store
+            .custom_profiles()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.key)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&store), ["my-game", "tower-game"]);
+    assert!(store.profile("tower-game", "").unwrap().rules.is_empty());
+    assert!(store.create_profile(" ", "Safari").is_err());
+    assert!(store.create_profile("x", " ").is_err());
+
+    let renamed = store
+        .update_profile("tower-game", "Renamed", "Preview")
+        .unwrap();
+    assert_eq!(renamed.title, "Renamed");
+    assert!(store.update_profile("missing", "A", "B").is_err());
+
+    store
+        .save_rules("tower-game", &one_rule("keep"), None)
+        .unwrap();
+    let image = RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 255]));
+    store
+        .save_snapshot("tower-game", &image, 1, 1, "snap-1", "S")
+        .unwrap();
+    store
+        .save_snapshot_choice("tower-game", Some("snap-1"))
+        .unwrap();
+    store.delete_profile("tower-game").unwrap();
+    assert_eq!(keys(&store), ["my-game"]);
+    assert!(store.load_text("tower-game").unwrap().is_none());
+    assert!(store.snapshots("tower-game").unwrap().is_empty());
+    assert!(!store.settings().snapshots.contains_key("tower-game"));
+    assert!(store.delete_profile("tower-game").is_err());
+
+    // The files are in the trash, not gone.
+    let bins: Vec<_> = std::fs::read_dir(dir.join("trash"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(bins.len(), 1);
+    assert!(
+        std::fs::read_to_string(bins[0].join("rules.json"))
+            .unwrap()
+            .contains("keep")
+    );
+    assert!(bins[0].join("snapshots/snap-1.png").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

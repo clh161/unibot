@@ -8,6 +8,7 @@ mod eval;
 mod live;
 mod model;
 mod store;
+mod versions;
 
 pub use eval::{FrameEvaluator, Outcome};
 pub use live::{LiveRules, rules_status, runnable};
@@ -15,6 +16,7 @@ pub use model::{After, Check, Rule, RuleAction, RuleProfile, Screen, Target};
 pub use store::{
     CustomProfile, PanelSettings, RuleStore, SnapshotMeta, profile_key, start_profile,
 };
+pub use versions::{BackupInfo, NO_REVISION, SavedRules, StaleRevision, StoreLock, revision_of};
 
 use std::collections::HashMap;
 use std::time::Duration;
