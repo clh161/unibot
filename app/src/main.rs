@@ -7,6 +7,7 @@ mod control;
 mod custom;
 mod gui;
 mod identity;
+mod link;
 mod report;
 mod watch;
 mod window;

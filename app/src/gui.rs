@@ -2,7 +2,7 @@ use crate::{
     cli::{PanelGame, WatchArgs},
     control::RunControl,
     custom, identity, watch,
-    window::{game_window, window_apps},
+    window::window_apps,
 };
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -19,7 +19,7 @@ use std::{
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Manager, RunEvent, State, WindowEvent};
 use unibot_core::ActivitySummary;
-use unibot_platform::{Desktop, accessibility_allowed, screen_recording_allowed};
+use unibot_platform::{accessibility_allowed, screen_recording_allowed};
 #[cfg(target_os = "macos")]
 use unibot_platform::{request_accessibility, request_screen_recording};
 use unibot_rules::{
@@ -479,34 +479,9 @@ async fn snapshot_list(key: String) -> Result<Vec<SnapshotView>, String> {
 async fn snapshot_capture(key: String) -> Result<SnapshotView, String> {
     off_main(move || {
         let game = panel_game(&key)?;
-        let store = store()?;
-        unibot_platform::autoreleasepool(|| -> Result<SnapshotView, String> {
-            let window = game_window(game).map_err(|error| format!("{error:#}"))?;
-            let capture = Desktop::capture(window.id).map_err(|error| format!("{error:#}"))?;
-            let geometry = capture.window.geometry;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            let id = format!("snap-{}", now.as_millis());
-            let count = store.snapshots(game.key()).map(|l| l.len()).unwrap_or(0);
-            let name = format!("Capture {}", count + 1);
-            let meta = store
-                .save_snapshot(
-                    game.key(),
-                    &capture.image,
-                    geometry.width,
-                    geometry.height,
-                    &id,
-                    &name,
-                )
-                .map_err(|error| format!("{error:#}"))?;
-            let png = store
-                .root()
-                .join("snapshots")
-                .join(game.key())
-                .join(format!("{id}.png"));
-            snapshot_view(meta, &png)
-        })
+        let (meta, png) = crate::link::capture_snapshot(&store()?, game, None)
+            .map_err(|error| format!("{error:#}"))?;
+        snapshot_view(meta, &png)
     })
     .await
 }
@@ -685,6 +660,8 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
         }
         worker_finished.store(true, Ordering::Release);
     });
+    // Lets `unibot mcp` (an AI client) capture the window and see the bot's state.
+    crate::link::start(Arc::clone(&control));
     let state = PanelState {
         control: Arc::clone(&control),
         finished: Arc::clone(&finished),
