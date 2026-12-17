@@ -11,13 +11,15 @@
 //!   `WM_LBUTTONUP` to the window (or the child control under the target)
 //!   with client coordinates. The pointer never moves and the window is not
 //!   brought forward. Apps that read raw input or the real cursor (most
-//!   DirectX games) ignore posted messages; for those, set
+//!   DirectX games) ignore posted messages, and so do WinUI and Store apps
+//!   such as Windows 11 Paint (detected by window class, so the run stops
+//!   with a clear message instead of clicking nothing); for those, set
 //!   `UNIBOT_CLICK_MODE=foreground` to click through `SendInput` instead.
 use crate::{
     WindowInfo, dispatch_click_with_permit, validate_background_click, validate_click,
     win32_logic::{
         ClickMode, absolute_input, app_name, bgra_to_rgba, client_offset, client_point,
-        mouse_lparam,
+        ignores_posted_clicks, mouse_lparam,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -55,8 +57,8 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx,
-            EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClientRect, GetCursorPos,
-            GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+            EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetClientRect,
+            GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
             GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
             IsWindowVisible, PW_RENDERFULLCONTENT, PostMessageW, SM_CXVIRTUALSCREEN,
             SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos,
@@ -405,6 +407,14 @@ fn receiver(top: HWND, x: i32, y: i32) -> (HWND, i32, i32) {
     (hwnd, point.x, point.y)
 }
 
+/// The window class of `hwnd`, or an empty string if it has none.
+fn class_name(hwnd: HWND) -> String {
+    let mut buffer = [0u16; 256];
+    // SAFETY: Writes at most `buffer.len()` UTF-16 units into `buffer`.
+    let len = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    String::from_utf16_lossy(&buffer[..len.max(0) as usize])
+}
+
 fn post(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Result<()> {
     // SAFETY: Posting a standard mouse message with by-value parameters.
     if unsafe { PostMessageW(hwnd, message, wparam, lparam) } != 0 {
@@ -589,6 +599,11 @@ impl Desktop {
         let current = Self::recheck_background(capture)?;
         let (x, y) = client_point(current.geometry, target)?;
         let (control, x, y) = receiver(handle(current.id), x, y);
+        ensure!(
+            !ignores_posted_clicks(&class_name(control)),
+            "{} ignores background clicks (it is a WinUI or Store app). Start Unibot with UNIBOT_CLICK_MODE=foreground to click it",
+            current.app
+        );
         let position = mouse_lparam(x, y);
         Self::recheck_background(capture)?;
         // The move tells hover-aware controls where the "pointer" is, and

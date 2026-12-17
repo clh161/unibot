@@ -86,6 +86,23 @@ pub fn app_name(executable: Option<&str>, title: &str) -> String {
     }
 }
 
+/// Window classes that host WinUI or UWP content. Those controls read real
+/// pointer input only, so posted mouse messages are silently dropped (the
+/// Windows 11 Paint canvas, for example). Clicking them needs foreground mode.
+const POINTER_ONLY_CLASSES: [&str; 4] = [
+    "Microsoft.UI.Content.DesktopChildSiteBridge",
+    "Windows.UI.Composition.DesktopWindowContentBridge",
+    "Windows.UI.Core.CoreWindow",
+    "ApplicationFrameInputSinkWindow",
+];
+
+/// Whether a control of this window class ignores posted clicks.
+pub fn ignores_posted_clicks(class: &str) -> bool {
+    POINTER_ONLY_CLASSES
+        .iter()
+        .any(|known| class.eq_ignore_ascii_case(known))
+}
+
 /// `SendInput` absolute coordinates: 0..=65535 across the virtual desktop.
 pub fn absolute_input(x: i32, y: i32, desktop: WindowGeometry) -> Result<(i32, i32)> {
     ensure!(
@@ -112,6 +129,20 @@ mod tests {
             y: 151,
             width: 800,
             height: 600,
+        }
+    }
+
+    #[test]
+    fn winui_controls_ignore_posted_clicks() {
+        // Windows 11 Paint's canvas, under the point the bot clicks.
+        assert!(ignores_posted_clicks(
+            "Microsoft.UI.Content.DesktopChildSiteBridge"
+        ));
+        assert!(ignores_posted_clicks("Windows.UI.Core.CoreWindow"));
+        // Classic controls take posted clicks: Character Map's grid,
+        // Notepad's text box, an MFC view.
+        for class in ["CharGridWClass", "RichEditD2DPT", "AfxWnd140u", "Button"] {
+            assert!(!ignores_posted_clicks(class), "{class}");
         }
     }
 
