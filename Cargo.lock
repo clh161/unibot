@@ -3281,6 +3281,7 @@ dependencies = [
  "gtk",
  "heck",
  "http",
+ "image",
  "jni",
  "libc",
  "log",
@@ -3792,7 +3793,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-window-state",
  "unibot-core",
- "unibot-platform-macos",
+ "unibot-platform",
  "unibot-rules",
 ]
 
@@ -3806,7 +3807,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "unibot-platform-macos"
+name = "unibot-platform"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -3821,6 +3822,7 @@ dependencies = [
  "objc2-vision",
  "serde",
  "unibot-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

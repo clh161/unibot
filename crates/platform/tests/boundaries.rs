@@ -1,6 +1,6 @@
 use std::time::Duration;
 use unibot_core::{Rect, WindowGeometry};
-use unibot_platform_macos::{
+use unibot_platform::{
     WindowInfo, WindowOrderEntry, foremost_normal_window, validate_background_click,
     validate_background_window_order, validate_click, validate_hit_window, vision_bounds,
 };
