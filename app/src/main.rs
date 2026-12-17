@@ -2,6 +2,7 @@ mod cli;
 mod control;
 mod custom;
 mod gui;
+mod identity;
 mod report;
 mod watch;
 mod window;

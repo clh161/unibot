@@ -259,3 +259,17 @@ describe("simulated backend", () => {
     expect(JSON.parse(await b.loadRules(key)).name).toBe("Edited");
   });
 });
+
+describe("app identity", () => {
+  it("shows no Dev badge in the released app", async () => {
+    await openApp();
+    expect(document.querySelector(".dev-badge")).toBeNull();
+  });
+
+  it("marks a dev build and names it in the permission steps", async () => {
+    await openApp("?dev&norec");
+    expect(document.querySelector(".dev-badge")?.textContent).toBe("Dev");
+    expect(screen.getByText("Allow Unibot Dev to see the game")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Restart Unibot Dev" })).not.toBeNull();
+  });
+});

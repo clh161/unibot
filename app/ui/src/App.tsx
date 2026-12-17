@@ -414,23 +414,34 @@ function missingPermissions(view: PanelView): Permission[] {
   return out;
 }
 
-const PERMISSION_TEXT: Record<Permission, { title: string; why: string; page: string; after: string }> = {
-  accessibility: {
-    title: "Allow Unibot to click",
-    why: "Live mode sends clicks to the game, which macOS only allows for apps under Accessibility.",
-    page: "Accessibility",
-    after: "This card goes away by itself once it is on. Then press Run.",
-  },
-  "screen-recording": {
-    title: "Allow Unibot to see the game",
-    why: "Unibot reads the game window's pixels, which macOS only allows for apps under Screen & System Audio Recording.",
-    page: "Screen & System Audio Recording",
-    after: "macOS applies this after a restart, so press Restart Unibot once it is on.",
-  },
-};
+function permissionText(kind: Permission, app: string): { title: string; why: string; page: string; after: string } {
+  return kind === "accessibility"
+    ? {
+        title: `Allow ${app} to click`,
+        why: "Live mode sends clicks to the game, which macOS only allows for apps under Accessibility.",
+        page: "Accessibility",
+        after: "This card goes away by itself once it is on. Then press Run.",
+      }
+    : {
+        title: `Allow ${app} to see the game`,
+        why: `${app} reads the game window's pixels, which macOS only allows for apps under Screen & System Audio Recording.`,
+        page: "Screen & System Audio Recording",
+        after: `macOS applies this after a restart, so press Restart ${app} once it is on.`,
+      };
+}
 
-function PermissionCard({ kind, onOpen, onRelaunch }: { kind: Permission; onOpen: () => void; onRelaunch: () => void }) {
-  const t = PERMISSION_TEXT[kind];
+function PermissionCard({
+  kind,
+  app,
+  onOpen,
+  onRelaunch,
+}: {
+  kind: Permission;
+  app: string;
+  onOpen: () => void;
+  onRelaunch: () => void;
+}) {
+  const t = permissionText(kind, app);
   return (
     <section className="card permission" role="alert">
       <div className="permission-head">
@@ -443,7 +454,7 @@ function PermissionCard({ kind, onOpen, onRelaunch }: { kind: Permission; onOpen
           Press <b>Open {t.page} settings</b>. macOS may also ask you directly.
         </li>
         <li>
-          Turn on <b>Unibot</b> in the list. If it is missing, press <b>+</b> and choose Unibot.
+          Turn on <b>{app}</b> in the list. If it is missing, press <b>+</b> and choose {app}.
         </li>
         <li>{t.after}</li>
       </ol>
@@ -453,7 +464,7 @@ function PermissionCard({ kind, onOpen, onRelaunch }: { kind: Permission; onOpen
         </button>
         {kind === "screen-recording" && (
           <button className="btn-small" onClick={onRelaunch}>
-            Restart Unibot
+            Restart {app}
           </button>
         )}
       </div>
@@ -524,11 +535,16 @@ export default function App() {
           traffic lights and lets the window be dragged. */}
       {!isMock && <div className="titlebar" data-tauri-drag-region />}
       <header className="top" data-tauri-drag-region>
-        <div className="brand">
+        <div className={"brand" + (view.appName !== "Unibot" ? " dev" : "")}>
           <span className="logo">
             <BotIcon />
           </span>
           <span className="brand-text">Unibot</span>
+          {view.appName !== "Unibot" && (
+            <span className="dev-badge" title={`${view.appName}: a local build, not the released app`}>
+              Dev
+            </span>
+          )}
         </div>
         <nav className="tabs" aria-label="View">
           <button className={tab === "control" ? "on" : ""} onClick={() => pickTab("control")}>Control</button>
@@ -574,6 +590,7 @@ export default function App() {
             <PermissionCard
               key={kind}
               kind={kind}
+              app={view.appName}
               onOpen={() => act(() => backend.openPermission(kind))}
               onRelaunch={() => act(() => backend.relaunch())}
             />
