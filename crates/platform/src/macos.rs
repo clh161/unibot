@@ -100,18 +100,6 @@ fn attribute(element: &OwnedCf, name: &str) -> Result<OwnedCf> {
     OwnedCf::checked(result)
 }
 
-fn focused_pid() -> Option<u32> {
-    // SAFETY: Parameterless Create returns an owned AX object; copied focused
-    // application is retained for the read. This avoids AppKit focus caching
-    // in command-line processes without an application run loop.
-    unsafe {
-        let system = OwnedCf::checked(AXUIElementCreateSystemWide()).ok()?;
-        let application = attribute(&system, "AXFocusedApplication").ok()?;
-        let mut pid: i32 = 0;
-        (AXUIElementGetPid(application.0, &mut pid) == 0 && pid > 0).then_some(pid as u32)
-    }
-}
-
 #[repr(C)]
 #[derive(Default)]
 struct Pair {
@@ -372,14 +360,16 @@ fn window_order(windows: &[Listed]) -> Vec<WindowOrderEntry> {
         .collect()
 }
 
-/// The app with keyboard focus: from Accessibility when allowed, which also
-/// works in processes without an AppKit run loop, else from AppKit.
+/// The app with keyboard focus, read from AppKit in about 0.1 ms.
+///
+/// Accessibility (`AXFocusedApplication`) was used before, but it asks the
+/// frontmost app itself, which took about 4 ms and up to 120 ms while that
+/// app was busy, twice per screen check. AppKit answers from WindowServer.
 fn focus_reading() -> Option<u32> {
-    if accessibility_allowed() {
-        return focused_pid();
-    }
     // `activeApplication` is deprecated, but unlike `frontmostApplication` it
-    // is current in a process that started before the focus changed.
+    // is current in a process that started before the focus changed, even
+    // one without an AppKit run loop (checked by switching apps while a
+    // command-line test read it every 20 ms).
     #[allow(deprecated)]
     let active = NSWorkspace::sharedWorkspace().activeApplication()?;
     let pid = active.valueForKey(&NSString::from_str("NSApplicationProcessIdentifier"))?;
