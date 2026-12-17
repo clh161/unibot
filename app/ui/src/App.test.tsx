@@ -279,3 +279,18 @@ describe("app identity", () => {
     expect(screen.getByRole("button", { name: "Restart Unibot Dev" })).not.toBeNull();
   });
 });
+
+describe("connect AI", () => {
+  it("shows the Claude Code line and adds Claude Desktop on the second click", async () => {
+    localStorage.removeItem("unibot.ai.desktop");
+    await openApp();
+    fireEvent.click(screen.getByRole("button", { name: "Connect AI" }));
+    expect(await screen.findByText(/claude mcp add --scope user unibot -- .* mcp/)).toBeTruthy();
+    expect(screen.getByText(/It cannot click/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add to Claude Desktop" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Click again/ }));
+    expect(await screen.findByText(/Restart Claude Desktop/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog", { name: "Connect AI" })).toBeNull();
+  });
+});
