@@ -106,40 +106,59 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
   const edits = useRef(0);
   const savedEdits = useRef(0);
   const saving = useRef(0);
-  const [conflict, setConflict] = useState(false);
+  const [conflict, setConflictState] = useState(false);
+  const conflictRef = useRef(false);
+  const setConflict = (on: boolean) => {
+    conflictRef.current = on;
+    setConflictState(on);
+  };
   const [outside, setOutside] = useState(false);
   const dirty = () => edits.current !== savedEdits.current;
+  const current = useRef(profile);
+  current.current = profile;
+  const saveNow = (rules: RuleProfile, edit: number) => {
+    saving.current++;
+    backend
+      .saveRules(profileKey, JSON.stringify(rules), revision.current)
+      .then((r) => {
+        revision.current = r.revision;
+        savedEdits.current = Math.max(savedEdits.current, edit);
+        setOutside(false);
+        setSave({ skipped: r.skipped });
+      })
+      .catch((e) => (isStale(e) ? setConflict(true) : setSave({ error: String(e), skipped: [] })))
+      .finally(() => saving.current--);
+  };
   useEffect(() => {
     if (skipSave.current) {
       skipSave.current = false;
       return;
     }
     const edit = ++edits.current;
-    if (conflict) return;
-    const t = window.setTimeout(() => {
-      saving.current++;
-      backend
-        .saveRules(profileKey, JSON.stringify(profile), revision.current)
-        .then((r) => {
-          revision.current = r.revision;
-          savedEdits.current = Math.max(savedEdits.current, edit);
-          setOutside(false);
-          setSave({ skipped: r.skipped });
-        })
-        .catch((e) => (isStale(e) ? setConflict(true) : setSave({ error: String(e), skipped: [] })))
-        .finally(() => saving.current--);
-    }, 300);
+    // While the user decides between their edits and the outside change,
+    // keep counting edits but save nothing.
+    if (conflictRef.current) return;
+    const t = window.setTimeout(() => saveNow(profile, edit), 300);
     return () => window.clearTimeout(t);
-  }, [profileKey, profile, conflict]);
+    // saveNow only reads refs and stable setters.
+  }, [profileKey, profile]);
 
-  /** Replace the editor's rules with the saved file, without saving it back. */
-  const loadSaved = async () => {
+  /**
+   * Replace the editor's rules with the saved file, without saving it back.
+   * Unless `force`, gives up if the user edited meanwhile. Returns whether
+   * the rules shown changed.
+   */
+  const loadSaved = async (force: boolean) => {
     const { json, revision: r } = await backend.loadRules(profileKey);
-    skipSave.current = true;
+    if (!force && (dirty() || saving.current)) return false;
     revision.current = r;
     savedEdits.current = edits.current;
-    setProfile(JSON.parse(json) as RuleProfile);
     setSave({ skipped: [] });
+    // The same rules (only reformatted): keep the editor as it is.
+    if (JSON.stringify(JSON.parse(json)) === JSON.stringify(current.current)) return false;
+    skipSave.current = true;
+    setProfile(JSON.parse(json) as RuleProfile);
+    return true;
   };
   // Pick up changes saved outside the tab: load them when there are no
   // unsaved edits here, otherwise ask which copy to keep.
@@ -154,8 +173,8 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
         setConflict(true);
         return;
       }
-      await loadSaved().catch(() => {});
-      if (live) setOutside(true);
+      const changed = await loadSaved(false).catch(() => false);
+      if (live && changed) setOutside(true);
     }, OUTSIDE_POLL_MS);
     return () => {
       live = false;
@@ -164,7 +183,7 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
     // loadSaved only reads refs and stable setters.
   }, [profileKey, conflict]);
   const keepTheirs = () => {
-    loadSaved()
+    loadSaved(true)
       .then(() => setConflict(false))
       .catch((e) => setSave({ error: String(e), skipped: [] }));
   };
@@ -172,6 +191,7 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
     // Save over the outside change; it stays in the backups.
     revision.current = null;
     setConflict(false);
+    saveNow(current.current, edits.current);
   };
 
   useEffect(() => {
