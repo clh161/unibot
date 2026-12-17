@@ -65,7 +65,9 @@ pub fn client_offset(
 /// Converts a top-down 32-bit BGRX/BGRA bitmap to opaque RGBA.
 /// `PrintWindow` leaves alpha undefined (usually 0), so alpha is set to 255.
 pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
-    bgra.chunks_exact(4)
+    bgra.as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 255])
         .collect()
 }
