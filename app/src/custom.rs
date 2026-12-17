@@ -4,9 +4,9 @@
 //! The panel and workers pass profiles around as a `Copy` `PanelGame`, so a
 //! custom profile's strings are kept for the life of the process (a few bytes
 //! per create or rename) and looked up here by key.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, anyhow};
 use std::sync::RwLock;
-use unibot_rules::{CustomProfile, RuleStore, profile_key};
+use unibot_rules::{CustomProfile, RuleStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -41,9 +41,7 @@ fn to_profile(entry: &Entry) -> CustomProfile {
 
 /// Read the saved profiles at startup.
 pub fn load(store: &RuleStore) -> Result<()> {
-    let list = store.custom_profiles()?;
-    *PROFILES.write().unwrap() = list.iter().map(entry).collect();
-    Ok(())
+    reload(store, &mut PROFILES.write().unwrap())
 }
 
 pub fn list() -> Vec<Entry> {
@@ -59,72 +57,58 @@ pub fn get(key: &str) -> Option<Entry> {
         .copied()
 }
 
-fn save(store: &RuleStore, list: &[Entry]) -> Result<()> {
-    store.save_custom_profiles(&list.iter().map(to_profile).collect::<Vec<_>>())
+/// Make the registry match the saved list, reusing the leaked strings of
+/// unchanged entries so repeated reloads do not grow memory.
+fn reload(store: &RuleStore, list: &mut Vec<Entry>) -> Result<()> {
+    let saved = store.custom_profiles()?;
+    *list = saved
+        .iter()
+        .map(|profile| {
+            list.iter()
+                .find(|e| to_profile(e) == *profile)
+                .copied()
+                .unwrap_or_else(|| entry(profile))
+        })
+        .collect();
+    Ok(())
 }
 
-fn clean(title: &str, window_app: &str) -> Result<(String, String)> {
-    let title = title.trim();
-    let window_app = window_app.trim();
-    ensure!(!title.is_empty(), "Give the profile a name.");
-    ensure!(title.chars().count() <= 60, "Use a shorter name.");
-    ensure!(!window_app.is_empty(), "Pick the game window's app.");
-    Ok((title.into(), window_app.into()))
+/// Pick up profiles made, renamed or deleted by another process (an AI
+/// client through `unibot mcp`). Cheap when nothing changed.
+pub fn refresh_if_changed(store: &RuleStore) {
+    static SEEN: RwLock<Option<std::time::SystemTime>> = RwLock::new(None);
+    let stamp = store.profiles_modified();
+    if stamp.is_none() || *SEEN.read().unwrap() == stamp {
+        return;
+    }
+    *SEEN.write().unwrap() = stamp;
+    if let Err(error) = reload(store, &mut PROFILES.write().unwrap()) {
+        eprintln!("Cannot reload profiles: {error:#}");
+    }
 }
 
 /// Add a profile and its empty rule file; returns its key.
 pub fn create(store: &RuleStore, title: &str, window_app: &str) -> Result<&'static str> {
-    let (title, window_app) = clean(title, window_app)?;
+    let profile = store.create_profile(title, window_app)?;
     let mut list = PROFILES.write().unwrap();
-    let taken: Vec<&str> = list.iter().map(|e| e.key).collect();
-    let profile = CustomProfile {
-        key: profile_key(&title, &taken),
-        title,
-        window_app,
-    };
-    // A leftover rule file from a deleted profile of the same name is reused.
-    if store.load_text(&profile.key)?.is_none() {
-        store.save_text(&profile.key, &profile.starter_rules())?;
-    }
-    let new = entry(&profile);
-    let mut next = list.clone();
-    next.push(new);
-    save(store, &next)?;
-    *list = next;
-    Ok(new.key)
+    reload(store, &mut list)?;
+    list.iter()
+        .find(|e| e.key == profile.key)
+        .map(|e| e.key)
+        .ok_or_else(|| anyhow!("The new profile was not saved"))
 }
 
 /// Rename a profile or point it at another app's window. Its key, rules and
 /// snapshots stay the same.
 pub fn update(store: &RuleStore, key: &str, title: &str, window_app: &str) -> Result<()> {
-    let (title, window_app) = clean(title, window_app)?;
-    let mut list = PROFILES.write().unwrap();
-    let Some(index) = list.iter().position(|e| e.key == key) else {
-        bail!("Unknown profile `{key}`");
-    };
-    let mut next = list.clone();
-    next[index] = Entry {
-        key: list[index].key,
-        ..entry(&CustomProfile {
-            key: key.into(),
-            title,
-            window_app,
-        })
-    };
-    save(store, &next)?;
-    *list = next;
-    Ok(())
+    store.update_profile(key, title, window_app)?;
+    reload(store, &mut PROFILES.write().unwrap())
 }
 
-/// Remove a profile with its rules and snapshots.
+/// Remove a profile; its rules and snapshots move to the trash.
 pub fn delete(store: &RuleStore, key: &str) -> Result<()> {
-    let mut list = PROFILES.write().unwrap();
-    ensure!(list.iter().any(|e| e.key == key), "Unknown profile `{key}`");
-    let next: Vec<Entry> = list.iter().filter(|e| e.key != key).copied().collect();
-    save(store, &next)?;
-    *list = next;
-    drop(list);
-    store.delete_profile_files(key)
+    store.delete_profile(key)?;
+    reload(store, &mut PROFILES.write().unwrap())
 }
 
 /// Tests that change the process-wide profile list, or read it more than

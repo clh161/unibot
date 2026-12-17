@@ -254,9 +254,15 @@ describe("simulated backend", () => {
   it("starts a new profile's rules empty and keeps what is saved", async () => {
     const b = await fresh();
     const key = await b.createProfile("Fresh", "Safari");
-    expect(JSON.parse(await b.loadRules(key))).toEqual({ name: "Fresh", referenceSize: [390, 690], screens: [], rules: [] });
-    await b.saveRules(key, '{"name":"Edited","screens":[],"rules":[]}');
-    expect(JSON.parse(await b.loadRules(key)).name).toBe("Edited");
+    const first = await b.loadRules(key);
+    expect(JSON.parse(first.json)).toEqual({ name: "Fresh", referenceSize: [390, 690], screens: [], rules: [] });
+    const saved = await b.saveRules(key, '{"name":"Edited","screens":[],"rules":[]}', first.revision);
+    const again = await b.loadRules(key);
+    expect(JSON.parse(again.json).name).toBe("Edited");
+    expect(again.revision).toBe(saved.revision);
+    expect(await b.rulesRevision(key)).toBe(saved.revision);
+    // A save from the old revision is refused as stale.
+    await expect(b.saveRules(key, '{"name":"Old","screens":[],"rules":[]}', first.revision)).rejects.toThrow(/stale:/);
   });
 });
 

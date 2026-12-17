@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { backend, isMock, type Profile } from "../backend";
+import { backend, isMock, isStale, type Profile } from "../backend";
 import {
   checkItems, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, parseHex, reshapeRect, withColor, withRect, round4, uid, ruleVerdict, screenVerdict,
   type After, type Check, type Handle, type Rect, type Frame, type Outcome, type Pt, type RGB, type Rule, type RuleProfile, type RuleResult,
@@ -55,21 +55,24 @@ function useGeo() {
 /** Remount per panel profile (key={owner.key}) so each keeps its own rules. */
 export default function RulesView({ owner }: { owner: Profile }) {
   const profileKey = owner.key;
-  const [profile, setProfile] = useState<RuleProfile | null>(null);
+  const [loaded, setLoaded] = useState<{ profile: RuleProfile; revision: string } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   useEffect(() => {
     backend
       .loadRules(profileKey)
-      .then((json) => setProfile(JSON.parse(json) as RuleProfile))
+      .then(({ json, revision }) => setLoaded({ profile: JSON.parse(json) as RuleProfile, revision }))
       .catch((e) => setLoadError(String(e)));
   }, [profileKey]);
-  if (!profile) {
+  if (!loaded) {
     return <section className="rules"><div className="empty">{loadError ? `Cannot load rules: ${loadError}` : "Loading rules…"}</div></section>;
   }
-  return <Editor owner={owner} initial={profile} />;
+  return <Editor owner={owner} initial={loaded.profile} initialRevision={loaded.revision} />;
 }
 
-function Editor({ owner, initial }: { owner: Profile; initial: RuleProfile }) {
+/** How often the Rules tab looks for changes made outside it (an AI client). */
+export const OUTSIDE_POLL_MS = 1000;
+
+function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: RuleProfile; initialRevision: string }) {
   const profileKey = owner.key;
   // The browser preview's sample profile comes with drawn sample snapshots.
   const demo = isMock && profileKey === "sample-idle-game";
@@ -96,20 +99,80 @@ function Editor({ owner, initial }: { owner: Profile; initial: RuleProfile }) {
   const [showJson, setShowJson] = useState(false);
 
   // Save shortly after each edit; the bot reads this file when Run is pressed.
-  const first = useRef(true);
+  // Each save names the revision it started from, so a change made outside
+  // the tab (an AI client through `unibot mcp`) is never silently overwritten.
+  const revision = useRef<string | null>(initialRevision);
+  const skipSave = useRef(true);
+  const edits = useRef(0);
+  const savedEdits = useRef(0);
+  const saving = useRef(0);
+  const [conflict, setConflict] = useState(false);
+  const [outside, setOutside] = useState(false);
+  const dirty = () => edits.current !== savedEdits.current;
   useEffect(() => {
-    if (first.current) {
-      first.current = false;
+    if (skipSave.current) {
+      skipSave.current = false;
       return;
     }
+    const edit = ++edits.current;
+    if (conflict) return;
     const t = window.setTimeout(() => {
+      saving.current++;
       backend
-        .saveRules(profileKey, JSON.stringify(profile))
-        .then((skipped) => setSave({ skipped }))
-        .catch((e) => setSave({ error: String(e), skipped: [] }));
+        .saveRules(profileKey, JSON.stringify(profile), revision.current)
+        .then((r) => {
+          revision.current = r.revision;
+          savedEdits.current = Math.max(savedEdits.current, edit);
+          setOutside(false);
+          setSave({ skipped: r.skipped });
+        })
+        .catch((e) => (isStale(e) ? setConflict(true) : setSave({ error: String(e), skipped: [] })))
+        .finally(() => saving.current--);
     }, 300);
     return () => window.clearTimeout(t);
-  }, [profileKey, profile]);
+  }, [profileKey, profile, conflict]);
+
+  /** Replace the editor's rules with the saved file, without saving it back. */
+  const loadSaved = async () => {
+    const { json, revision: r } = await backend.loadRules(profileKey);
+    skipSave.current = true;
+    revision.current = r;
+    savedEdits.current = edits.current;
+    setProfile(JSON.parse(json) as RuleProfile);
+    setSave({ skipped: [] });
+  };
+  // Pick up changes saved outside the tab: load them when there are no
+  // unsaved edits here, otherwise ask which copy to keep.
+  useEffect(() => {
+    if (conflict) return;
+    let live = true;
+    const id = window.setInterval(async () => {
+      if (saving.current) return;
+      const current = await backend.rulesRevision(profileKey).catch(() => null);
+      if (!live || current === null || current === revision.current || saving.current) return;
+      if (dirty()) {
+        setConflict(true);
+        return;
+      }
+      await loadSaved().catch(() => {});
+      if (live) setOutside(true);
+    }, OUTSIDE_POLL_MS);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+    };
+    // loadSaved only reads refs and stable setters.
+  }, [profileKey, conflict]);
+  const keepTheirs = () => {
+    loadSaved()
+      .then(() => setConflict(false))
+      .catch((e) => setSave({ error: String(e), skipped: [] }));
+  };
+  const keepMine = () => {
+    // Save over the outside change; it stays in the backups.
+    revision.current = null;
+    setConflict(false);
+  };
 
   useEffect(() => {
     let live = true;
@@ -325,12 +388,21 @@ function Editor({ owner, initial }: { owner: Profile; initial: RuleProfile }) {
       </div>
 
       {showJson && <JsonDialog profile={profile} onClose={() => setShowJson(false)} onApply={setProfile} />}
+      {conflict && (
+        <div className="rules-conflict" role="alert">
+          <span>These rules were changed outside the Rules tab (for example by an AI client) while you were editing.</span>
+          <button onClick={keepTheirs}>Use the new rules</button>
+          <button onClick={keepMine}>Keep my edits</button>
+        </div>
+      )}
       <div className="mock-note">
         {save.error
           ? `Not saved: ${save.error}`
           : save.skipped.length
             ? `Saved · the bot skips ${save.skipped.length} unfinished: ${save.skipped.join("; ")}`
-            : "Saved automatically · Run uses these rules"}
+            : outside
+              ? "Updated from outside the Rules tab · Run uses these rules"
+              : "Saved automatically · Run uses these rules"}
         {isMock && " · browser preview"}
       </div>
     </section>
