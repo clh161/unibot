@@ -595,7 +595,10 @@ async fn live_tools_need_the_panel_and_say_when_an_edit_is_live() {
     assert!(error.contains("not open"), "{error}");
     let rev = h.revision("my-game").await;
     let saved = h
-        .ok("upsert_rule", json!({"key": "my-game", "rule": pixel_rule("a", true), "expectedRevision": rev}))
+        .ok(
+            "upsert_rule",
+            json!({"key": "my-game", "rule": pixel_rule("a", true), "expectedRevision": rev}),
+        )
         .await;
     assert!(saved.get("live").is_none());
 
@@ -615,6 +618,9 @@ async fn live_tools_need_the_panel_and_say_when_an_edit_is_live() {
             json!({"key": "my-game", "ids": ["a"], "enabled": false, "expectedRevision": saved["revision"]}),
         )
         .await;
-    assert!(saved["live"].as_str().unwrap().contains("live now"), "{saved}");
+    assert!(
+        saved["live"].as_str().unwrap().contains("live now"),
+        "{saved}"
+    );
     h.finish().await;
 }

@@ -497,6 +497,18 @@ async fn snapshot_delete(key: String, id: String) -> Result<(), String> {
     .await
 }
 
+/// How to connect Claude Code or Claude Desktop to `unibot mcp`.
+#[tauri::command]
+async fn ai_setup() -> Result<crate::connect_ai::AiSetup, String> {
+    off_main(|| crate::connect_ai::setup().map_err(|error| format!("{error:#}"))).await
+}
+
+/// Add Unibot to Claude Desktop's config (the panel asks the user first).
+#[tauri::command]
+async fn ai_connect_desktop() -> Result<crate::connect_ai::AiSetup, String> {
+    off_main(|| crate::connect_ai::connect_desktop().map_err(|error| format!("{error:#}"))).await
+}
+
 /// Panel choices kept between launches (last tab, snapshot per profile).
 #[tauri::command]
 fn panel_settings() -> Result<PanelSettings, String> {
@@ -717,7 +729,9 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
             snapshot_delete,
             panel_settings,
             save_tab,
-            save_snapshot_choice
+            save_snapshot_choice,
+            ai_setup,
+            ai_connect_desktop
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

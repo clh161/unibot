@@ -82,6 +82,16 @@ export interface SavedRules {
 /** True when a save was refused because the file changed underneath it. */
 export const isStale = (error: unknown) => String(error).includes("stale:");
 
+/** How to start `unibot mcp` from an AI client. */
+export interface AiSetup {
+  command: string;
+  /** One terminal line that adds Unibot to Claude Code. */
+  claudeCode: string;
+  desktopConfig: string;
+  desktopEntry: string;
+  desktopConnected: boolean;
+}
+
 export interface Backend {
   view(): Promise<PanelView>;
   settings(): Promise<PanelSettings>;
@@ -114,6 +124,10 @@ export interface Backend {
   listSnapshots(key: string): Promise<SnapshotInfo[]>;
   captureSnapshot(key: string): Promise<SnapshotInfo>;
   deleteSnapshot(key: string, id: string): Promise<void>;
+  /** How to connect Claude Code or Claude Desktop. */
+  aiSetup(): Promise<AiSetup>;
+  /** Adds Unibot to Claude Desktop's config file. */
+  connectClaudeDesktop(): Promise<AiSetup>;
 }
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -138,6 +152,8 @@ const tauriBackend: Backend = {
   listSnapshots: (key) => invoke<SnapshotInfo[]>("snapshot_list", { key }),
   captureSnapshot: (key) => invoke<SnapshotInfo>("snapshot_capture", { key }),
   deleteSnapshot: (key, id) => invoke("snapshot_delete", { key, id }),
+  aiSetup: () => invoke<AiSetup>("ai_setup"),
+  connectClaudeDesktop: () => invoke<AiSetup>("ai_connect_desktop"),
 };
 
 /** The browser preview's stand-in for the store's revision hash. */
@@ -372,6 +388,25 @@ export function mockBackend(): Backend {
     async deleteSnapshot(key, id) {
       captures[key] = (captures[key] ?? []).filter((s) => s.id !== id);
     },
+    async aiSetup() {
+      return aiSetup(localStorage.getItem("unibot.ai.desktop") === "1");
+    },
+    async connectClaudeDesktop() {
+      localStorage.setItem("unibot.ai.desktop", "1");
+      return aiSetup(true);
+    },
+  };
+}
+
+/** The browser preview's stand-in for the app's Connect AI details. */
+function aiSetup(connected: boolean): AiSetup {
+  const command = "/Applications/Unibot.app/Contents/MacOS/unibot";
+  return {
+    command,
+    claudeCode: `claude mcp add --scope user unibot -- ${command} mcp`,
+    desktopConfig: "~/Library/Application Support/Claude/claude_desktop_config.json",
+    desktopEntry: JSON.stringify({ unibot: { command, args: ["mcp"] } }, null, 2),
+    desktopConnected: connected,
   };
 }
 
