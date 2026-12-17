@@ -308,7 +308,23 @@ kbd {
 .control .status::before { border-radius: inherit; }
 
 /* Connect AI */
-.connect-ai { max-width: 560px; }
-.connect-ai h3 { margin: 14px 0 4px; font-size: 13px; }
-.ai-code { margin: 6px 0 8px; padding: 8px 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.35); font-size: 11.5px; white-space: pre-wrap; word-break: break-all; user-select: text; -webkit-user-select: text; }
+.connect-ai { max-width: 560px; width: 100%; }
+.connect-ai h3 { margin: 4px 0 2px; font-size: 13px; }
+.ai-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-chip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 13px; border: 1px solid var(--card-border); background: var(--card); color: inherit; font-size: 12px; cursor: pointer; }
+.ai-chip:hover { background: var(--card-hover); }
+.ai-chip.on { border-color: rgba(56, 189, 248, 0.8); background: rgba(56, 189, 248, 0.18); }
+.ai-mark.added { color: var(--green); font-size: 11px; }
+.ai-mark.found { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+/* Fixed height so switching clients does not move the dialog's edges. */
+.ai-client { display: flex; flex-direction: column; gap: 6px; height: 300px; overflow-y: auto; padding-right: 2px; }
+.ai-path { display: flex; gap: 8px; align-items: center; font-size: 11.5px; }
+.ai-path code { flex: 1; min-width: 0; color: var(--muted); word-break: break-all; user-select: text; -webkit-user-select: text; }
+.ai-hint { margin: 0; line-height: 1.4; }
+.ai-legend { margin: -4px 0 0; font-size: 11px; color: var(--faint); display: flex; gap: 12px; align-items: center; }
+.ai-legend span { display: inline-flex; gap: 5px; align-items: center; }
+.ai-code { margin: 0; padding: 8px 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.35); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+@media (prefers-color-scheme: light) {
+  .ai-code { background: rgba(15, 23, 42, 0.06); }
+}
 .ai-done { color: var(--green, #22c55e); }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { backend, isMock, type ActivityEvent, type AiSetup, type PanelView, type Permission, type Profile } from "./backend";
+import { backend, isMock, type ActivityEvent, type AiClient, type AiSetup, type PanelView, type Permission, type Profile } from "./backend";
 import RulesView from "./rules/RulesView";
 
 type Tab = "control" | "rules";
@@ -282,90 +282,115 @@ function ProfileDialog({ edit, selected, running, onClose, onDone }: {
   );
 }
 
-/** Connect an AI client to `unibot mcp`, with this app's real path filled in. */
+const AI_CLIENT_KEY = "unibot.ai.client";
+
+/** The client to show first: the last one picked, else one already set up or installed. */
+function firstClient(clients: AiClient[]) {
+  const last = localStorage.getItem(AI_CLIENT_KEY);
+  return (
+    clients.find((c) => c.id === last) ??
+    clients.find((c) => c.added) ??
+    clients.find((c) => c.found) ??
+    clients[0]
+  );
+}
+
+/**
+ * Connect an AI client to `unibot mcp`, with this app's real path filled in.
+ * Unibot only shows the steps: the user copies them into their client.
+ */
 function ConnectAiDialog({ onClose }: { onClose: () => void }) {
   const [setup, setSetup] = useState<AiSetup | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [armed, setArmed] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [pick, setPick] = useState<string | null>(null);
   useEffect(() => {
-    backend.aiSetup().then(setSetup).catch((e) => setError(String(e)));
+    backend
+      .aiSetup()
+      .then((s) => {
+        setSetup(s);
+        setPick(firstClient(s.clients)?.id ?? null);
+      })
+      .catch((e) => setError(String(e)));
   }, []);
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", esc);
     return () => window.removeEventListener("keydown", esc);
   }, [onClose]);
-  useEffect(() => {
-    if (!armed) return;
-    const t = window.setTimeout(() => setArmed(false), 3000);
-    return () => window.clearTimeout(t);
-  }, [armed]);
   const copy = (what: string, text: string) => {
     navigator.clipboard
       ?.writeText(text)
       .then(() => setCopied(what))
       .catch(() => setError("Cannot copy: select the text and copy it instead."));
   };
-  const addToDesktop = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      setSetup(await backend.connectClaudeDesktop());
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-      setArmed(false);
-    }
+  const choose = (id: string) => {
+    setPick(id);
+    setCopied(null);
+    localStorage.setItem(AI_CLIENT_KEY, id);
   };
+  const client = setup?.clients.find((c) => c.id === pick);
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal connect-ai" role="dialog" aria-label="Connect AI">
         <h2>Connect AI</h2>
         <p className="modal-sub">
-          Claude can read and edit your profiles and rules, capture the game window, and test rules on snapshots.
+          An AI assistant can read and edit your profiles and rules, capture the game window, and test rules on snapshots.
           It cannot click: only Unibot clicks, and only after you press Run. Everything stays on this computer.
         </p>
         {!setup && !error && <p className="modal-sub">Loading…</p>}
         {setup && (
           <>
-            <section className="ai-client">
-              <h3>Claude Code</h3>
-              <p className="modal-sub">Run this once in a terminal:</p>
-              <pre className="ai-code">{setup.claudeCode}</pre>
-              <button type="button" className="btn-small" onClick={() => copy("code", setup.claudeCode)}>
-                {copied === "code" ? "Copied" : "Copy"}
-              </button>
-            </section>
-            <section className="ai-client">
-              <h3>Claude Desktop</h3>
-              {setup.desktopConnected ? (
-                <p className="modal-sub ai-done">Added. Restart Claude Desktop if it was open, then ask it about your Unibot rules.</p>
-              ) : (
-                <>
-                  <p className="modal-sub">
-                    Add this under <code>mcpServers</code> in <code>{setup.desktopConfig}</code>, or let Unibot add it:
-                  </p>
-                  <pre className="ai-code">{setup.desktopEntry}</pre>
-                  <div className="modal-actions">
-                    <button type="button" className="btn-small" onClick={() => copy("desktop", setup.desktopEntry)}>
-                      {copied === "desktop" ? "Copied" : "Copy"}
-                    </button>
-                    <button
-                      type="button"
-                      className={"btn-small primary-blue" + (armed ? " armed" : "")}
-                      disabled={busy}
-                      onClick={() => (armed ? addToDesktop() : setArmed(true))}
-                    >
-                      {armed ? "Click again to change Claude Desktop's settings" : "Add to Claude Desktop"}
+            <div className="ai-picker" role="radiogroup" aria-label="AI client">
+              {setup.clients.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={c.id === pick}
+                  className={"ai-chip" + (c.id === pick ? " on" : "")}
+                  title={c.added ? "Already set up" : c.found ? "Found on this computer" : undefined}
+                  onClick={() => choose(c.id)}
+                >
+                  {c.name}
+                  {c.added ? <span className="ai-mark added">✓</span> : c.found && <span className="ai-mark found" />}
+                </button>
+              ))}
+            </div>
+            {setup.clients.some((c) => c.added || c.found) && (
+              <p className="ai-legend">
+                <span>
+                  <span className="ai-mark added">✓</span> set up
+                </span>
+                <span>
+                  <span className="ai-mark found" /> on this computer
+                </span>
+              </p>
+            )}
+            {client && (
+              <section className="ai-client" aria-label={client.name}>
+                <h3>
+                  {client.name}
+                  {client.added && <span className="ai-done"> · already set up</span>}
+                </h3>
+                {client.path && (
+                  <div className="ai-path">
+                    <code>{client.path}</code>
+                    <button type="button" className="btn-small" onClick={() => copy("path", client.path!)}>
+                      {copied === "path" ? "Copied" : "Copy path"}
                     </button>
                   </div>
-                </>
-              )}
-            </section>
+                )}
+                <pre className="ai-code">{client.text}</pre>
+                <p className="modal-sub ai-hint">{client.hint}</p>
+                <div className="modal-actions">
+                  <button type="button" className="btn-small primary-blue" onClick={() => copy("text", client.text)}>
+                    {copied === "text" ? "Copied" : client.kind === "terminal" ? "Copy command" : "Copy JSON"}
+                  </button>
+                </div>
+              </section>
+            )}
           </>
         )}
         {error && <div className="modal-error">{error}</div>}
