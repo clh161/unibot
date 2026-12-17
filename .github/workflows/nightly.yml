@@ -1,7 +1,7 @@
 name: Nightly
 
-# Every push to main builds Unibot.app and a .dmg on macOS and replaces the
-# rolling "nightly" pre-release. Pull requests that touch the packaging only
+# Every push to main builds Unibot.app and a .dmg on macOS, an installer and
+# a portable .exe on Windows, and replaces the rolling "nightly" pre-release. Pull requests that touch the packaging only
 # build, so bundling breaks show up before merge; they never publish.
 on:
   push:
@@ -14,6 +14,7 @@ on:
       - app/Info.plist
       - app/build.rs
       - app/icons/**
+      - app/Cargo.toml
   workflow_dispatch:
 
 permissions:
@@ -65,14 +66,55 @@ jobs:
           ls -l out
       - uses: actions/upload-artifact@v4
         with:
-          name: unibot-nightly
+          name: unibot-nightly-macos
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+  build-windows:
+    name: Build Unibot installers (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Bundle the installers
+        working-directory: app
+        env:
+          UNIBOT_RELEASE: "1"
+        # Not code signed yet, so SmartScreen warns on first launch.
+        run: >
+          npx --yes @tauri-apps/cli@2 build --ci --bundles msi,nsis
+          --config '{"bundle":{"active":true}}'
+      - name: Check and package
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp target/release/bundle/msi/*.msi out/Unibot-nightly-x64.msi
+          cp target/release/bundle/nsis/*-setup.exe out/Unibot-nightly-x64-setup.exe
+          # The bare executable runs without installing (WebView2 ships with Windows 11).
+          cp target/release/unibot.exe out/Unibot-nightly-x64-portable.exe
+          # Starts the release build once (missing DLLs or a bad manifest fail here).
+          ./out/Unibot-nightly-x64-portable.exe doctor
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unibot-nightly-windows
           path: out/
           if-no-files-found: error
           retention-days: 14
 
   publish:
     name: Publish nightly release
-    needs: build
+    needs: [build, build-windows]
     # Only pushes to this repository's main. Never pull requests or forks.
     if: >
       github.repository == 'clh161/unibot' &&
@@ -92,7 +134,8 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
-          name: unibot-nightly
+          pattern: unibot-nightly-*
+          merge-multiple: true
           path: out
       - name: Replace the nightly release
         env:

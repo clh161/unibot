@@ -2,12 +2,17 @@
 
 | File | What |
 |---|---|
-| `Unibot-nightly-arm64.dmg` | Disk image: open it and drag **Unibot** to **Applications**. |
-| `Unibot-nightly-arm64.app.zip` | The same app, zipped. |
+| `Unibot-nightly-arm64.dmg` | 🍎 macOS (Apple Silicon) disk image: open it and drag **Unibot** to **Applications**. |
+| `Unibot-nightly-arm64.app.zip` | 🍎 The same app, zipped. |
+| `Unibot-nightly-x64-setup.exe` | 🪟 Windows 10/11 (x64) installer. |
+| `Unibot-nightly-x64.msi` | 🪟 The same, as an MSI package. |
+| `Unibot-nightly-x64-portable.exe` | 🪟 Runs without installing. Needs WebView2, which Windows 11 includes. |
 
-Apple Silicon Macs only.
+### 🪟 Windows: first launch
 
-### ⚠️ First launch: the app is not notarized
+The builds are not code signed yet, so SmartScreen may say "Windows protected your PC". Press **More info**, then **Run anyway**. Windows asks for no other permission. If the app you want to click runs as administrator, run Unibot as administrator too.
+
+### ⚠️ macOS first launch: the app is not notarized
 
 There is no Apple Developer ID yet, so macOS blocks the first launch.
 
@@ -17,7 +22,7 @@ There is no Apple Developer ID yet, so macOS blocks the first launch.
 
 If macOS still refuses, run `xattr -dr com.apple.quarantine /Applications/Unibot.app` in Terminal once.
 
-### 🔐 Permissions after an update
+### 🔐 macOS permissions after an update
 
 Each build is signed ad hoc, so macOS may treat an updated Unibot as a new app. If the panel asks for **Screen Recording** or **Accessibility** again after an update, open that System Settings page, select **Unibot**, remove it with **−**, then press the panel's button to add it again and switch it on.
 

@@ -5,9 +5,8 @@ use crate::{
     window::{game_window, window_apps},
 };
 use anyhow::{Context, Result};
-use objc2_foundation::{NSString, NSUserDefaults};
 use serde::Serialize;
-use std::{fs, os::unix::process::CommandExt, process::Command};
+use std::fs;
 use std::{
     sync::{
         Arc,
@@ -16,30 +15,37 @@ use std::{
     thread,
     time::Duration,
 };
-use tauri::{
-    Manager, RunEvent, State, WindowEvent,
-    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
-};
+#[cfg(target_os = "macos")]
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::{Manager, RunEvent, State, WindowEvent};
 use unibot_core::ActivitySummary;
-use unibot_platform_macos::{
-    Desktop, accessibility_allowed, request_accessibility, request_screen_recording,
-    screen_recording_allowed,
-};
+use unibot_platform::{Desktop, accessibility_allowed, screen_recording_allowed};
+#[cfg(target_os = "macos")]
+use unibot_platform::{request_accessibility, request_screen_recording};
 use unibot_rules::{
     LiveRules, PanelSettings, RuleStore, SnapshotMeta, rules_status, start_profile,
 };
-/// Where builds before `settings.json` remembered the last profile.
-const LEGACY_PROFILE_DEFAULTS_KEY: &str = "UnibotProfile";
-
 /// The profile picked last time, from `settings.json` beside the profiles
 /// (or, once, from the old macOS preferences key).
 fn saved_profile_key() -> Option<String> {
     let saved = store().ok().and_then(|store| store.settings().last_profile);
-    saved.or_else(|| {
-        let defaults = NSUserDefaults::standardUserDefaults();
-        let key = defaults.stringForKey(&NSString::from_str(LEGACY_PROFILE_DEFAULTS_KEY))?;
-        Some(key.to_string())
-    })
+    saved.or_else(legacy_profile_key)
+}
+
+#[cfg(target_os = "macos")]
+fn legacy_profile_key() -> Option<String> {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    /// Where builds before `settings.json` remembered the last profile.
+    const LEGACY_PROFILE_DEFAULTS_KEY: &str = "UnibotProfile";
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = defaults.stringForKey(&NSString::from_str(LEGACY_PROFILE_DEFAULTS_KEY))?;
+    Some(key.to_string())
+}
+
+/// Builds before `settings.json` only ever ran on macOS.
+#[cfg(not(target_os = "macos"))]
+fn legacy_profile_key() -> Option<String> {
+    None
 }
 
 /// Remember the selected profile so the next launch opens on it.
@@ -63,7 +69,9 @@ fn launch_profile(requested: Option<&str>, saved: Option<&str>) -> PanelGame {
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "macos")]
 fn enter_app_bundle() -> Result<()> {
+    use std::{os::unix::process::CommandExt, process::Command};
     let executable = std::env::current_exe().context("Cannot locate Unibot executable")?;
     let directory = executable
         .parent()
@@ -94,6 +102,12 @@ fn enter_app_bundle() -> Result<()> {
         .args(std::env::args_os().skip(1))
         .exec();
     Err(error).context("Cannot start Unibot.app")
+}
+
+/// Windows needs no bundle: the executable carries its own icon and name.
+#[cfg(not(target_os = "macos"))]
+fn enter_app_bundle() -> Result<()> {
+    Ok(())
 }
 
 /// Everything the React panel needs to draw one frame, polled every 100 ms.
@@ -231,6 +245,7 @@ fn select_profile(state: State<'_, PanelState>, key: String) -> bool {
 
 /// Puts Unibot in the permission's list (with macOS's own prompt) and opens
 /// that exact System Settings page, so the user only has to flip the switch.
+#[cfg(target_os = "macos")]
 #[tauri::command]
 fn open_permission(kind: String) -> Result<(), String> {
     let pane = match kind.as_str() {
@@ -244,13 +259,24 @@ fn open_permission(kind: String) -> Result<(), String> {
         }
         _ => return Err(format!("Unknown permission `{kind}`")),
     };
-    Command::new("open")
+    std::process::Command::new("open")
         .arg(format!(
             "x-apple.systempreferences:com.apple.preference.security?{pane}"
         ))
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Cannot open System Settings: {error}"))
+}
+
+/// Windows asks for no capture or input permission, so the panel never
+/// shows a permission card there.
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn open_permission(kind: String) -> Result<(), String> {
+    match kind.as_str() {
+        "accessibility" | "screen-recording" => Ok(()),
+        _ => Err(format!("Unknown permission `{kind}`")),
+    }
 }
 
 /// Restart Unibot so a new Screen Recording grant takes effect.
@@ -281,7 +307,7 @@ async fn off_main<T: Send + 'static>(
 /// Apps with a visible window, for the New profile window picker.
 #[tauri::command]
 async fn list_windows() -> Result<Vec<String>, String> {
-    off_main(|| objc2::rc::autoreleasepool(|_| window_apps()).map_err(|error| format!("{error:#}")))
+    off_main(|| unibot_platform::autoreleasepool(window_apps).map_err(|error| format!("{error:#}")))
         .await
 }
 
@@ -422,7 +448,7 @@ async fn snapshot_capture(key: String) -> Result<SnapshotView, String> {
     off_main(move || {
         let game = panel_game(&key)?;
         let store = store()?;
-        objc2::rc::autoreleasepool(|_| -> Result<SnapshotView, String> {
+        unibot_platform::autoreleasepool(|| -> Result<SnapshotView, String> {
             let window = game_window(game).map_err(|error| format!("{error:#}"))?;
             let capture = Desktop::capture(window.id).map_err(|error| format!("{error:#}"))?;
             let geometry = capture.window.geometry;
@@ -503,6 +529,7 @@ fn save_window_soon(app: &tauri::AppHandle) {
     });
 }
 
+#[cfg(target_os = "macos")]
 fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let quit = MenuItem::with_id(
         app,
@@ -635,12 +662,16 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
     let menu_control = Arc::clone(&control);
     let exit_control = Arc::clone(&control);
     let exit_finished = Arc::clone(&finished);
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // Remembers the panel's position and size; every profile, preview and
         // live share the same layout.
         .plugin(tauri_plugin_window_state::Builder::default().build())
-        .manage(state)
-        .menu(app_menu)
+        .manage(state);
+    // macOS apps need a menu bar (Quit, Copy). On Windows a menu would be a
+    // bar inside the panel window, and the title bar already closes it.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_menu);
+    let app = builder
         .on_menu_event(move |_, event| {
             if event.id() == "quit" {
                 menu_control.stop();
@@ -688,7 +719,10 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
                 }
                 handle.exit(0);
             });
+            #[cfg(target_os = "macos")]
             set_dock_icon();
+            #[cfg(not(target_os = "macos"))]
+            set_window_icon(app);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_focus();
             }
@@ -734,6 +768,7 @@ fn context() -> tauri::Context<tauri::Wry> {
 /// icon file to read and the Dock shows a blank tile. Setting the image on
 /// the running NSApplication gives every launch the Unibot icon (amber with
 /// a DEV ribbon for dev builds).
+#[cfg(target_os = "macos")]
 fn set_dock_icon() {
     use objc2::AllocAnyThread;
     use objc2_app_kit::{NSApplication, NSImage};
@@ -747,6 +782,18 @@ fn set_dock_icon() {
     if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
         let app = NSApplication::sharedApplication(mtm);
         unsafe { app.setApplicationIconImage(Some(&image)) };
+    }
+}
+
+/// The executable's icon is the release one, so give the window (and its
+/// taskbar button) the amber DEV icon in dev builds, like the Dock on macOS.
+#[cfg(not(target_os = "macos"))]
+fn set_window_icon(app: &tauri::App) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if let Ok(icon) = tauri::image::Image::from_bytes(identity::DOCK_ICON) {
+        let _ = window.set_icon(icon);
     }
 }
 

@@ -5,6 +5,8 @@ import RulesView from "./rules/RulesView";
 type Tab = "control" | "rules";
 
 const POLL_MS = 100;
+/** macOS draws its traffic lights over the panel (overlay title bar); Windows keeps a normal title bar. */
+const overlayTitleBar = !isMock && /Mac/i.test(navigator.userAgent);
 
 function usePanel() {
   const [view, setView] = useState<PanelView | null>(null);
@@ -530,10 +532,11 @@ export default function App() {
   }
 
   return (
-    <main className={"panel wide" + (isMock ? "" : " native") + (tab === "control" ? " control-view" : "")}>
-      {/* The window uses an overlay title bar: this strip sits beside the
-          traffic lights and lets the window be dragged. */}
-      {!isMock && <div className="titlebar" data-tauri-drag-region />}
+    <main className={"panel wide" + (overlayTitleBar ? " native" : "") + (tab === "control" ? " control-view" : "")}>
+      {/* On macOS the window uses an overlay title bar: this strip sits beside
+          the traffic lights and lets the window be dragged. Windows keeps its
+          normal title bar. */}
+      {overlayTitleBar && <div className="titlebar" data-tauri-drag-region />}
       <header className="top" data-tauri-drag-region>
         <div className={"brand" + (view.appName !== "Unibot" ? " dev" : "")}>
           <span className="logo">

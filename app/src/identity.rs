@@ -29,6 +29,7 @@ pub const DOCK_ICON: &[u8] = if RELEASE {
     include_bytes!("../icons/icon-dev-1024.png")
 };
 
+#[cfg(any(target_os = "macos", test))]
 /// `app/Info.plist` (the released app's) with this build's name and identifier.
 pub fn info_plist() -> String {
     include_str!("../Info.plist")
