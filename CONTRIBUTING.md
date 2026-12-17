@@ -8,11 +8,11 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). Se
 
 - **Unibot stays general.** It ships no rules, profiles or code for any specific game or app, and the code, docs and tests stay neutral. Pull requests that add built-in rules for a named game or app, or ways to evade a game's anti-cheat, will be closed. `profiles/sample-idle-game.json` is the one example and is for an imaginary game.
 - **Small, focused pull requests** are reviewed fastest. For a large change or a new feature, open an issue first so we can agree on the approach.
-- **Safety first.** Changes to the click path (`crates/platform-macos`, the action gate in `crates/core`, the run loop in `app/`) must keep the guards: two matching frames, cooldowns, fresh captures, and Preview mode never clicking.
+- **Safety first.** Changes to the click path (`crates/platform`, the action gate in `crates/core`, the run loop in `app/`) must keep the guards: two matching frames, cooldowns, fresh captures, and Preview mode never clicking.
 
 ## Setting up 🛠️
 
-You need the tools in the README's [Requirements](README.md#requirements-) (macOS, Rust 1.92+, Xcode Command Line Tools, and Node.js 20+ if you touch the UI).
+You need the tools in the README's [Requirements](README.md#requirements-) (macOS or Windows, Rust 1.92+, Xcode Command Line Tools on macOS, and Node.js 20+ if you touch the UI).
 
 ```sh
 git clone https://github.com/<you>/unibot.git
@@ -20,7 +20,7 @@ cd unibot
 sh scripts/cargo.sh run          # builds and opens the panel
 ```
 
-No Mac? You can still work on the rule engine (`crates/core`, `crates/rules`) and the panel UI (`app/ui`) on Linux; the app and macOS platform crates only build on macOS, and CI checks them for you.
+On Linux you can still work on the rule engine (`crates/core`, `crates/rules`), the shared platform checks and the panel UI (`app/ui`); the app only builds on macOS and Windows, and CI checks both for you.
 
 ## Running the checks ✅
 
@@ -29,9 +29,9 @@ CI runs these on every pull request. Running them locally first saves a round tr
 ```sh
 # Rust (any OS)
 cargo fmt --all --check
-cargo test --workspace --exclude unibot --exclude unibot-platform-macos
+cargo test --workspace --exclude unibot
 
-# Rust (macOS only)
+# Rust (macOS or Windows)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p unibot
 

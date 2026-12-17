@@ -591,7 +591,7 @@ impl Desktop {
         }
         // Always release the same targeted window, including when Stop/Escape
         // arrives during the press. No fallible operation occurs between posts.
-        background::dispatch_click_with_permit(
+        crate::dispatch_click_with_permit(
             permit,
             || CGEvent::post_to_pid(pid, Some(&down)),
             || CGEvent::post_to_pid(pid, Some(&up)),

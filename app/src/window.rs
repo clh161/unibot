@@ -1,6 +1,6 @@
 use crate::cli::PanelGame;
 use anyhow::{Result, bail};
-use unibot_platform_macos::{Desktop, WindowInfo};
+use unibot_platform::{Desktop, WindowInfo};
 
 /// The profile's only game window.
 pub fn game_window(game: PanelGame) -> Result<WindowInfo> {

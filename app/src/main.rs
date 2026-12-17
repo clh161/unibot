@@ -1,3 +1,7 @@
+// Windows release builds open only the panel window, without a console
+// window behind it. Commands run from a terminal reattach to it (see main).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod cli;
 mod control;
 mod custom;
@@ -12,10 +16,26 @@ use clap::Parser;
 use cli::{Cli, Command};
 use report::{print_json, save_image};
 use serde_json::json;
-use unibot_platform_macos::{Desktop, accessibility_allowed, screen_recording_allowed};
+use unibot_platform::{Desktop, accessibility_allowed, screen_recording_allowed};
+
+/// What `doctor` says each mode needs on this OS.
+#[cfg(target_os = "macos")]
+const NEEDS: [&str; 2] = [
+    "Screen Recording",
+    "Screen Recording + Accessibility; windows are clicked without focus or pointer movement",
+];
+#[cfg(not(target_os = "macos"))]
+const NEEDS: [&str; 2] = [
+    "nothing",
+    "nothing; windows are clicked with posted mouse messages, without focus or pointer movement (UNIBOT_CLICK_MODE=foreground clicks in front instead). Apps running as administrator need Unibot run as administrator too",
+];
 
 fn main() -> Result<()> {
-    match Cli::parse().command.unwrap_or(Command::Gui {
+    let command = Cli::parse().command;
+    if command.is_some() {
+        unibot_platform::attach_parent_console();
+    }
+    match command.unwrap_or(Command::Gui {
         profile: None,
         preview: false,
     }) {
@@ -24,8 +44,9 @@ fn main() -> Result<()> {
             "platform": std::env::consts::OS,
             "screen_recording": screen_recording_allowed(),
             "accessibility": accessibility_allowed(),
-            "preview_needs": "Screen Recording",
-            "live_needs": "Screen Recording + Accessibility; windows are clicked without focus or pointer movement",
+            "preview_needs": NEEDS[0],
+            "live_needs": NEEDS[1],
+            "click_mode": format!("{:?}", unibot_platform::win32_logic::ClickMode::from_env()),
         }))?,
         Command::Windows => print_json(&Desktop::windows()?)?,
         Command::Capture { window, output } => {

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/rules", "crates/platform-macos", "app"]
+members = ["crates/core", "crates/rules", "crates/platform", "app"]
 resolver = "3"
 
 [workspace.package]
@@ -21,5 +21,5 @@ unibot-core = { path = "crates/core" }
 opt-level = 2
 [profile.dev.package.unibot-rules]
 opt-level = 2
-[profile.dev.package.unibot-platform-macos]
+[profile.dev.package.unibot-platform]
 opt-level = 2

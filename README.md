@@ -1,11 +1,11 @@
 # 🦀 Unibot
 
-Unibot clicks macOS app windows for you, following **colour rules you build in a control panel**, with no code. It works with any app that has a window, and is made for idle and clicker games.
+Unibot clicks app windows on macOS and Windows for you, following **colour rules you build in a control panel**, with no code. It works with any app that has a window, and is made for idle and clicker games.
 
 - 🎨 **No-code rules**: pick colours from screenshots of the window, say where to click, and test every rule on every saved snapshot before running.
 - 🪟 **Background clicks**: the profile's app window is clicked without moving your pointer or bringing the window to the front.
 - 🛡️ **Guarded input**: every click needs two matching frames, a cooldown and a fresh capture. **Preview** mode never clicks and only logs what it would do.
-- ⚡ **Native and fast**: capture and the rule loop are Rust; the panel is [Tauri](https://tauri.app) and React in macOS's own WebView.
+- ⚡ **Native and fast**: capture and the rule loop are Rust; the panel is [Tauri](https://tauri.app) and React in the system's own WebView (WKWebView on macOS, WebView2 on Windows).
 
 ![Unibot building a colour rule and clicking a game](docs/demo.gif)
 
@@ -15,16 +15,20 @@ Unibot clicks macOS app windows for you, following **colour rules you build in a
 
 | | |
 |---|---|
-| 🍎 System | macOS. Tested on macOS 27.3, Apple Silicon; Intel Macs and older macOS versions are untested. |
+| 🍎 macOS | Tested on macOS 27.3, Apple Silicon; Intel Macs and older macOS versions are untested. |
+| 🪟 Windows | Windows 10 or 11, x64. New: built and tested in CI, real-app testing in progress. |
 | 🦀 Rust | 1.92 or later ([rustup](https://rustup.rs)) |
-| 🛠️ Xcode Command Line Tools | Needed to build: one dependency compiles Objective-C. |
+| 🛠️ Build tools | macOS: Xcode Command Line Tools (one dependency compiles Objective-C). Windows: Visual Studio Build Tools with **Desktop development with C++**. |
 | 🟩 Node.js | 20 or later, **only** if you change the panel UI. |
 
-The Rust, Xcode and Node.js rows are only for building from source. To just use Unibot, download the nightly build below.
+The Rust, build tools and Node.js rows are only for building from source. To just use Unibot, download the nightly build below.
 
 ## Download 📦
 
-Every merge to `main` publishes a fresh build to the rolling **[Nightly pre-release](https://github.com/clh161/unibot/releases/tag/nightly)**, replacing the previous one. Download `Unibot-nightly-arm64.dmg` (Apple Silicon), open it and drag **Unibot** to **Applications**.
+Every merge to `main` publishes a fresh build to the rolling **[Nightly pre-release](https://github.com/clh161/unibot/releases/tag/nightly)**, replacing the previous one.
+
+- 🍎 **macOS**: download `Unibot-nightly-arm64.dmg` (Apple Silicon), open it and drag **Unibot** to **Applications**.
+- 🪟 **Windows**: download `Unibot-nightly-x64-setup.exe` (or the `.msi`) and install it, or run `Unibot-nightly-x64-portable.exe` without installing. The builds are not code signed yet, so SmartScreen may warn: press **More info**, then **Run anyway**.
 
 > ⚠️ Nightly builds are not notarized yet (no Apple Developer ID), so macOS blocks the first launch:
 >
@@ -37,10 +41,10 @@ Every merge to `main` publishes a fresh build to the rolling **[Nightly pre-rele
 ## Quick start 🚀
 
 ```sh
-xcode-select --install   # once, if the Command Line Tools are not installed yet
+xcode-select --install   # macOS, once, if the Command Line Tools are not installed yet
 git clone https://github.com/clh161/unibot.git
 cd unibot
-sh scripts/cargo.sh run
+sh scripts/cargo.sh run  # on Windows: cargo run
 ```
 
 The first build downloads and compiles the dependencies, so it takes a few minutes.
@@ -51,7 +55,7 @@ The first build downloads and compiles the dependencies, so it takes a few minut
 2. Open the **Rules** tab and press **Capture** to screenshot the window.
 3. Build rules on the snapshot (see below), then go back to **Control** and press **Run**.
 
-macOS asks for two permissions, granted to the app that launches Unibot (Unibot itself, Terminal or your IDE):
+On Windows there are no permissions to grant. macOS asks for two, granted to the app that launches Unibot (Unibot itself, Terminal or your IDE):
 
 - **Screen Recording** to capture the window.
 - **Accessibility** (called **Device Control and Data Access** on newer macOS) to click. Preview mode does not need it.
@@ -72,13 +76,13 @@ The panel shows which permission is missing and opens the right System Settings 
 
 | What | Where |
 |---|---|
-| Profiles | `~/Library/Application Support/Unibot/profiles.json` |
+| Profiles | `~/Library/Application Support/Unibot/profiles.json` (Windows: `%APPDATA%\Unibot\profiles.json`) |
 | Preferences (last profile, tab, snapshot per profile) | `~/Library/Application Support/Unibot/settings.json` |
 | Window size and position | `~/Library/Application Support/dev.unibot.control-panel/.window-state.json` (`dev.unibot.control-panel.dev` for Unibot Dev) |
 | Rules | `…/Unibot/rules/<profile>.json` |
 | Snapshots | `…/Unibot/snapshots/<profile>/` |
 
-Set `UNIBOT_DATA_DIR` to use another folder. Nothing leaves your Mac.
+On Windows every `…/Unibot` path is under `%APPDATA%\Unibot`. Set `UNIBOT_DATA_DIR` to use another folder. Nothing leaves your computer.
 
 ## Running and pausing ⏯️
 
@@ -88,6 +92,17 @@ Set `UNIBOT_DATA_DIR` to use another folder. Nothing leaves your Mac.
 - The panel remembers the last profile and its own size and position. Closing it stops the bot.
 - The profile's app window is clicked in the background, even while you use another app. Tested with iPhone Mirroring, Calculator and Safari.
 - A few things to know: an app may light up its window buttons as if it were in front. Safari and other web views can ignore the first click after you have used that app yourself. Games that read the real pointer or raw input may ignore background clicks entirely; if the activity log shows clicks but nothing happens, keep that game's window in front.
+
+## Windows 🪟
+
+The Windows build works like the Mac one, with a few differences:
+
+- 📸 **Capture** uses `PrintWindow` with full-content rendering, so the window can stay behind other windows. Minimized windows have no picture: restore them, they can stay in the background.
+- 🖱️ **Background clicks** post `WM_MOUSEMOVE`, `WM_LBUTTONDOWN` and `WM_LBUTTONUP` to the window, or to the child control under the target, in client coordinates. The pointer does not move and the window is not brought forward. This works with most desktop apps, browsers and web views.
+- 🎮 **Apps that ignore background clicks**: many DirectX or raw-input games read the real mouse and ignore posted messages. If the activity log shows clicks but nothing happens, start Unibot with `UNIBOT_CLICK_MODE=foreground`. Each click then brings the window to the front, clicks with real input, and puts your previous window and pointer back.
+- 🛡️ **Administrator apps**: Windows blocks input from a normal app to an app running as administrator. Unibot says so; run Unibot as administrator too.
+- 📐 **Display scaling**: Unibot is per-monitor DPI aware, so screenshots, rules and clicks use real pixels on every monitor. A window's rules still assume the same window size.
+- Profiles match windows by program name, such as `notepad` for `notepad.exe`. Store apps use their window title.
 
 ## Command line 💻
 
@@ -128,16 +143,16 @@ Pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, che
 ```text
 crates/core/              Geometry, colour detection, observations, activity log, action gate
 crates/rules/             Rule file format, evaluation and the on-disk profile store
-crates/platform-macos/    Window capture, permissions and guarded (background) input
+crates/platform/          Window capture, permissions and guarded (background) input for macOS and Windows
 app/                      Tauri control panel, run loop and CLI
 app/ui/                   React panel and rule editor
 ```
 
 ## Limits
 
-- macOS only. A Windows or Linux port needs a new platform crate.
-- Background clicks work on any app window. They use native NSEvent/CGEvent window routing, including the private `CGEventSetWindowLocation` symbol. Many apps, iPhone Mirroring included, ignore clicks unless their window thinks it has focus, so before each click Unibot tells that window it is focused with SkyLight's private `SLPSPostEventRecordTo`, without activating the app or raising the window. If either symbol is unavailable, Unibot reports an error instead of clicking globally.
-- Minimized or hidden windows and a locked Mac are not supported.
+- macOS and Windows only. A Linux port needs a new module in `crates/platform`.
+- On macOS, background clicks work on any app window. They use native NSEvent/CGEvent window routing, including the private `CGEventSetWindowLocation` symbol. Many apps, iPhone Mirroring included, ignore clicks unless their window thinks it has focus, so before each click Unibot tells that window it is focused with SkyLight's private `SLPSPostEventRecordTo`, without activating the app or raising the window. If either symbol is unavailable, Unibot reports an error instead of clicking globally.
+- Minimized or hidden windows and a locked screen are not supported.
 - Each screen check takes about 20 ms, because that is how long macOS takes to screenshot a window. A click holds the mouse down for 50 ms and needs two fresh matching checks after the previous click, so one rule that keeps matching clicks about 9 to 10 times a second.
 - Checks never run closer than 10 ms apart, so the loop cannot use a whole CPU core. To change that floor, set `"minLoopIntervalMs"` in `settings.json` (in Unibot's Application Support folder); it applies the next time you press Run.
 
@@ -165,7 +180,7 @@ sh scripts/cargo.sh fmt --all -- --check
 sh scripts/cargo.sh clippy --workspace --all-targets -- -D warnings
 ```
 
-CI runs the core tests and UI tests on Linux, and clippy and the app tests on macOS.
+CI runs the core tests and UI tests on Linux, and clippy and the app tests on macOS and Windows.
 
 References: [xcap](https://github.com/nashaofu/xcap), [Enigo](https://github.com/enigo-rs/enigo).
 

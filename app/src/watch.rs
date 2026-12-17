@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use unibot_core::{ActionGate, Decision, GameModule, Observation};
-use unibot_platform_macos::{Desktop, accessibility_allowed};
+use unibot_platform::{Desktop, accessibility_allowed};
 
 /// The window `id`, or the only iPhone Mirroring window.
 pub fn select_window(id: Option<u32>) -> Result<u32> {
@@ -100,7 +100,7 @@ fn watch_loop(
             continue;
         };
         let tick = Instant::now();
-        let result = objc2::rc::autoreleasepool(|_| -> Result<()> {
+        let result = unibot_platform::autoreleasepool(|| -> Result<()> {
             let capture = Desktop::capture(id)?;
             if !control.permits(frame) {
                 gate.reset();
@@ -194,10 +194,7 @@ fn watch_loop(
 }
 
 /// A click target as window points, for the panel's log.
-fn window_point(
-    capture: &unibot_platform_macos::Capture,
-    target: unibot_core::Point,
-) -> (i32, i32) {
+fn window_point(capture: &unibot_platform::Capture, target: unibot_core::Point) -> (i32, i32) {
     let g = capture.window.geometry;
     (
         (target.x * f64::from(g.width)).floor() as i32,
