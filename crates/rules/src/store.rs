@@ -32,6 +32,9 @@ pub struct PanelSettings {
     pub last_tab: Option<String>,
     /// The snapshot last shown in the Rules tab, by profile key.
     pub snapshots: BTreeMap<String, String>,
+    /// The shortest time between two screen checks while a profile runs, in
+    /// milliseconds. A floor so the loop cannot use a whole CPU core.
+    pub min_loop_interval_ms: Option<u64>,
 }
 
 /// The profile to open on launch: the one asked for on the command line,
