@@ -6,7 +6,14 @@
 //! <root>/rules/<profile>.json
 //! <root>/snapshots/<profile>/<id>.png   (full-resolution window capture)
 //! <root>/snapshots/<profile>/<id>.json  (name and window size in points)
+//! <root>/backups/<profile>/<id>.json    (the rule file before each change)
+//! <root>/trash/<profile>-<time>/        (a deleted profile's files)
+//! <root>/.store.lock                    (held while a process writes)
 //! ```
+//!
+//! The panel and `unibot mcp` (an AI client) both write here, so every rule
+//! write is checked against the revision the writer started from (see
+//! [`RuleStore::save_rules`]) and done under a lock shared by both processes.
 use crate::RuleProfile;
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
@@ -143,7 +150,7 @@ impl RuleStore {
         &self.root
     }
 
-    fn profiles_path(&self) -> PathBuf {
+    pub(crate) fn profiles_path(&self) -> PathBuf {
         self.root.join("profiles.json")
     }
 
@@ -281,25 +288,32 @@ impl RuleStore {
         write_atomic(&self.profiles_path(), &serde_json::to_vec_pretty(list)?)
     }
 
-    /// Remove a profile's rule file and snapshots.
+    /// Move a profile's rule file and snapshots to `trash/`, so a deleted
+    /// profile can still be recovered by hand. Its backups stay where they are.
     pub fn delete_profile_files(&self, key: &str) -> Result<()> {
         let rules = self.rule_path(key)?;
-        if rules.exists() {
-            fs::remove_file(rules)?;
-        }
         let snaps = self.snapshot_dir(key)?;
+        let _lock = self.lock()?;
+        if !rules.exists() && !snaps.exists() {
+            return Ok(());
+        }
+        let bin = self.trash_dir(key);
+        fs::create_dir_all(&bin)?;
+        if rules.exists() {
+            fs::rename(&rules, bin.join("rules.json"))?;
+        }
         if snaps.exists() {
-            fs::remove_dir_all(snaps)?;
+            fs::rename(&snaps, bin.join("snapshots"))?;
         }
         Ok(())
     }
 
-    fn rule_path(&self, key: &str) -> Result<PathBuf> {
+    pub(crate) fn rule_path(&self, key: &str) -> Result<PathBuf> {
         check_name(key)?;
         Ok(self.root.join("rules").join(format!("{key}.json")))
     }
 
-    fn snapshot_dir(&self, key: &str) -> Result<PathBuf> {
+    pub(crate) fn snapshot_dir(&self, key: &str) -> Result<PathBuf> {
         check_name(key)?;
         Ok(self.root.join("snapshots").join(key))
     }
@@ -322,14 +336,10 @@ impl RuleStore {
             .ok()
     }
 
-    /// Save the editor's profile. Unfinished rules are kept in the file but
-    /// reported, because the bot will skip them.
+    /// Save a profile whatever is on disk now. Unfinished rules are kept in
+    /// the file but reported, because the bot will skip them.
     pub fn save_text(&self, key: &str, json: &str) -> Result<Vec<String>> {
-        let profile: RuleProfile =
-            serde_json::from_str(json).context("The rule file is not valid JSON")?;
-        let (_, skipped) = profile.runnable()?;
-        write_atomic(&self.rule_path(key)?, profile.to_json()?.as_bytes())?;
-        Ok(skipped)
+        Ok(self.save_rules(key, json, None)?.skipped)
     }
 
     /// The saved profile, or `bundled` when the user has not edited it yet.
@@ -410,7 +420,7 @@ impl RuleStore {
 }
 
 /// Profile keys and snapshot ids become file names: allow only a safe set.
-fn check_name(name: &str) -> Result<()> {
+pub(crate) fn check_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
             && name.len() <= 64
@@ -422,7 +432,7 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().context("no parent directory")?;
     fs::create_dir_all(dir)?;
     let tmp = path.with_extension("tmp");

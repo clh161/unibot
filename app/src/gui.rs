@@ -2,7 +2,7 @@ use crate::{
     cli::{PanelGame, WatchArgs},
     control::RunControl,
     custom, identity, watch,
-    window::{game_window, window_apps},
+    window::window_apps,
 };
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -19,11 +19,12 @@ use std::{
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Manager, RunEvent, State, WindowEvent};
 use unibot_core::ActivitySummary;
-use unibot_platform::{Desktop, accessibility_allowed, screen_recording_allowed};
+use unibot_platform::{accessibility_allowed, screen_recording_allowed};
 #[cfg(target_os = "macos")]
 use unibot_platform::{request_accessibility, request_screen_recording};
 use unibot_rules::{
-    LiveRules, PanelSettings, RuleStore, SnapshotMeta, rules_status, start_profile,
+    LiveRules, PanelSettings, RuleStore, SavedRules, SnapshotMeta, StaleRevision, rules_status,
+    start_profile,
 };
 /// The profile picked last time, from `settings.json` beside the profiles
 /// (or, once, from the old macOS preferences key).
@@ -215,6 +216,9 @@ impl PanelState {
 
 #[tauri::command]
 fn panel_view(state: State<'_, PanelState>) -> PanelView {
+    if let Ok(store) = RuleStore::default_location() {
+        custom::refresh_if_changed(&store);
+    }
     state.view()
 }
 
@@ -361,12 +365,7 @@ fn delete_profile(state: State<'_, PanelState>, key: String) -> Result<(), Strin
         }
         save_profile(next);
     }
-    let store = store()?;
-    custom::delete(&store, &key).map_err(|e| format!("{e:#}"))?;
-    if let Err(error) = store.forget_profile(&key) {
-        eprintln!("Cannot forget deleted profile's settings: {error:#}");
-    }
-    Ok(())
+    custom::delete(&store()?, &key).map_err(|e| format!("{e:#}"))
 }
 
 fn panel_game(key: &str) -> Result<PanelGame, String> {
@@ -377,27 +376,60 @@ fn store() -> Result<RuleStore, String> {
     RuleStore::default_location().map_err(|error| format!("{error:#}"))
 }
 
+/// A rule file and the revision it was read at.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RulesText {
+    json: String,
+    revision: String,
+}
+
 /// The profile's saved rule file, or an empty one.
 #[tauri::command]
-async fn rules_load(key: String) -> Result<String, String> {
+async fn rules_load(key: String) -> Result<RulesText, String> {
     off_main(move || {
         let game = panel_game(&key)?;
-        Ok(store()?
-            .load_text(game.key())
-            .map_err(|error| format!("{error:#}"))?
-            .unwrap_or_else(|| game.starter_rules()))
+        let (text, revision) = store()?
+            .load_with_revision(game.key())
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(RulesText {
+            json: text.unwrap_or_else(|| game.starter_rules()),
+            revision,
+        })
     })
     .await
 }
 
-/// Saves the Rules tab's profile. Returns the rules the bot will skip.
+/// The rule file's current revision, polled by the Rules tab so it notices
+/// changes made outside it (an AI client, or the file edited by hand).
 #[tauri::command]
-async fn rules_save(key: String, json: String) -> Result<Vec<String>, String> {
+async fn rules_revision(key: String) -> Result<String, String> {
     off_main(move || {
         let game = panel_game(&key)?;
         store()?
-            .save_text(game.key(), &json)
+            .revision(game.key())
             .map_err(|error| format!("{error:#}"))
+    })
+    .await
+}
+
+/// Saves the Rules tab's profile unless the file changed since
+/// `expected_revision` (then the error starts with `stale:`). Returns the new
+/// revision and the rules the bot will skip.
+#[tauri::command]
+async fn rules_save(
+    key: String,
+    json: String,
+    expected_revision: Option<String>,
+) -> Result<SavedRules, String> {
+    off_main(move || {
+        let game = panel_game(&key)?;
+        store()?
+            .save_rules(game.key(), &json, expected_revision.as_deref())
+            .map_err(|error| match error.downcast_ref::<StaleRevision>() {
+                Some(stale) => format!("stale: {stale}"),
+                None => format!("{error:#}"),
+            })
     })
     .await
 }
@@ -447,34 +479,9 @@ async fn snapshot_list(key: String) -> Result<Vec<SnapshotView>, String> {
 async fn snapshot_capture(key: String) -> Result<SnapshotView, String> {
     off_main(move || {
         let game = panel_game(&key)?;
-        let store = store()?;
-        unibot_platform::autoreleasepool(|| -> Result<SnapshotView, String> {
-            let window = game_window(game).map_err(|error| format!("{error:#}"))?;
-            let capture = Desktop::capture(window.id).map_err(|error| format!("{error:#}"))?;
-            let geometry = capture.window.geometry;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            let id = format!("snap-{}", now.as_millis());
-            let count = store.snapshots(game.key()).map(|l| l.len()).unwrap_or(0);
-            let name = format!("Capture {}", count + 1);
-            let meta = store
-                .save_snapshot(
-                    game.key(),
-                    &capture.image,
-                    geometry.width,
-                    geometry.height,
-                    &id,
-                    &name,
-                )
-                .map_err(|error| format!("{error:#}"))?;
-            let png = store
-                .root()
-                .join("snapshots")
-                .join(game.key())
-                .join(format!("{id}.png"));
-            snapshot_view(meta, &png)
-        })
+        let (meta, png) = crate::link::capture_snapshot(&store()?, game, None)
+            .map_err(|error| format!("{error:#}"))?;
+        snapshot_view(meta, &png)
     })
     .await
 }
@@ -488,6 +495,18 @@ async fn snapshot_delete(key: String, id: String) -> Result<(), String> {
             .map_err(|error| format!("{error:#}"))
     })
     .await
+}
+
+/// How to connect Claude Code or Claude Desktop to `unibot mcp`.
+#[tauri::command]
+async fn ai_setup() -> Result<crate::connect_ai::AiSetup, String> {
+    off_main(|| crate::connect_ai::setup().map_err(|error| format!("{error:#}"))).await
+}
+
+/// Add Unibot to Claude Desktop's config (the panel asks the user first).
+#[tauri::command]
+async fn ai_connect_desktop() -> Result<crate::connect_ai::AiSetup, String> {
+    off_main(|| crate::connect_ai::connect_desktop().map_err(|error| format!("{error:#}"))).await
 }
 
 /// Panel choices kept between launches (last tab, snapshot per profile).
@@ -653,6 +672,8 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
         }
         worker_finished.store(true, Ordering::Release);
     });
+    // Lets `unibot mcp` (an AI client) capture the window and see the bot's state.
+    crate::link::start(Arc::clone(&control));
     let state = PanelState {
         control: Arc::clone(&control),
         finished: Arc::clone(&finished),
@@ -701,13 +722,16 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
             update_profile,
             delete_profile,
             rules_load,
+            rules_revision,
             rules_save,
             snapshot_list,
             snapshot_capture,
             snapshot_delete,
             panel_settings,
             save_tab,
-            save_snapshot_choice
+            save_snapshot_choice,
+            ai_setup,
+            ai_connect_desktop
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

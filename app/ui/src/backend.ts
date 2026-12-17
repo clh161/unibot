@@ -66,6 +66,32 @@ export interface PanelSettings {
   snapshots: Record<string, string>;
 }
 
+/** A rule file and the revision it was read at. */
+export interface RulesText {
+  json: string;
+  revision: string;
+}
+
+export interface SavedRules {
+  /** The file's revision after the save. */
+  revision: string;
+  /** Rules the bot will skip as unfinished, and why. */
+  skipped: string[];
+}
+
+/** True when a save was refused because the file changed underneath it. */
+export const isStale = (error: unknown) => String(error).includes("stale:");
+
+/** How to start `unibot mcp` from an AI client. */
+export interface AiSetup {
+  command: string;
+  /** One terminal line that adds Unibot to Claude Code. */
+  claudeCode: string;
+  desktopConfig: string;
+  desktopEntry: string;
+  desktopConnected: boolean;
+}
+
 export interface Backend {
   view(): Promise<PanelView>;
   settings(): Promise<PanelSettings>;
@@ -86,13 +112,22 @@ export interface Backend {
   updateProfile(key: string, title: string, windowApp: string): Promise<void>;
   /** Deletes a profile with its rules and snapshots. */
   deleteProfile(key: string): Promise<void>;
-  /** The profile's rule file as JSON: the user's saved copy, else the shipped one. */
-  loadRules(key: string): Promise<string>;
-  /** Saves the rule file; resolves to the rules the bot will skip as unfinished. */
-  saveRules(key: string, json: string): Promise<string[]>;
+  /** The profile's rule file as JSON (the saved copy, else an empty one) and its revision. */
+  loadRules(key: string): Promise<RulesText>;
+  /**
+   * Saves the rule file unless it changed since `expectedRevision` (null saves
+   * anyway). A refused save rejects with an error that starts with "stale:".
+   */
+  saveRules(key: string, json: string, expectedRevision: string | null): Promise<SavedRules>;
+  /** The rule file's current revision, to notice changes made outside the panel. */
+  rulesRevision(key: string): Promise<string>;
   listSnapshots(key: string): Promise<SnapshotInfo[]>;
   captureSnapshot(key: string): Promise<SnapshotInfo>;
   deleteSnapshot(key: string, id: string): Promise<void>;
+  /** How to connect Claude Code or Claude Desktop. */
+  aiSetup(): Promise<AiSetup>;
+  /** Adds Unibot to Claude Desktop's config file. */
+  connectClaudeDesktop(): Promise<AiSetup>;
 }
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -111,12 +146,23 @@ const tauriBackend: Backend = {
   createProfile: (title, windowApp) => invoke<string>("create_profile", { title, windowApp }),
   updateProfile: (key, title, windowApp) => invoke("update_profile", { key, title, windowApp }),
   deleteProfile: (key) => invoke("delete_profile", { key }),
-  loadRules: (key) => invoke<string>("rules_load", { key }),
-  saveRules: (key, json) => invoke<string[]>("rules_save", { key, json }),
+  loadRules: (key) => invoke<RulesText>("rules_load", { key }),
+  saveRules: (key, json, expectedRevision) => invoke<SavedRules>("rules_save", { key, json, expectedRevision }),
+  rulesRevision: (key) => invoke<string>("rules_revision", { key }),
   listSnapshots: (key) => invoke<SnapshotInfo[]>("snapshot_list", { key }),
   captureSnapshot: (key) => invoke<SnapshotInfo>("snapshot_capture", { key }),
   deleteSnapshot: (key, id) => invoke("snapshot_delete", { key, id }),
+  aiSetup: () => invoke<AiSetup>("ai_setup"),
+  connectClaudeDesktop: () => invoke<AiSetup>("ai_connect_desktop"),
 };
+
+/** The browser preview's stand-in for the store's revision hash. */
+function revisionOf(text: string | null): string {
+  if (text === null) return "none";
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, "0");
+}
 
 /** A browser-only stand-in that mimics the Rust panel's rules. */
 export function mockBackend(): Backend {
@@ -297,17 +343,25 @@ export function mockBackend(): Backend {
     // can be tried without the Rust core.
     async loadRules(key) {
       const saved = localStorage.getItem(`unibot.rules.${key}.v1`);
-      if (saved) return saved;
+      if (saved) return { json: saved, revision: revisionOf(saved) };
+      const revision = revisionOf(null);
       if (key === "sample-idle-game") {
-        return JSON.stringify((await import("../../../profiles/sample-idle-game.json")).default);
+        return { json: JSON.stringify((await import("../../../profiles/sample-idle-game.json")).default), revision };
       }
       const { starterProfile } = await import("./rules/model");
       const p = profiles.find((x) => x.key === key);
-      return JSON.stringify(starterProfile(p ?? { title: key }));
+      return { json: JSON.stringify(starterProfile(p ?? { title: key })), revision };
     },
-    async saveRules(key, json) {
+    async saveRules(key, json, expectedRevision) {
+      const current = revisionOf(localStorage.getItem(`unibot.rules.${key}.v1`));
+      if (expectedRevision !== null && expectedRevision !== current) {
+        throw new Error("stale: The rules changed since they were read. Reload them and try again.");
+      }
       localStorage.setItem(`unibot.rules.${key}.v1`, json);
-      return [];
+      return { revision: revisionOf(json), skipped: [] };
+    },
+    async rulesRevision(key) {
+      return revisionOf(localStorage.getItem(`unibot.rules.${key}.v1`));
     },
     async listSnapshots(key) {
       return captures[key] ?? [];
@@ -334,6 +388,25 @@ export function mockBackend(): Backend {
     async deleteSnapshot(key, id) {
       captures[key] = (captures[key] ?? []).filter((s) => s.id !== id);
     },
+    async aiSetup() {
+      return aiSetup(localStorage.getItem("unibot.ai.desktop") === "1");
+    },
+    async connectClaudeDesktop() {
+      localStorage.setItem("unibot.ai.desktop", "1");
+      return aiSetup(true);
+    },
+  };
+}
+
+/** The browser preview's stand-in for the app's Connect AI details. */
+function aiSetup(connected: boolean): AiSetup {
+  const command = "/Applications/Unibot.app/Contents/MacOS/unibot";
+  return {
+    command,
+    claudeCode: `claude mcp add --scope user unibot -- ${command} mcp`,
+    desktopConfig: "~/Library/Application Support/Claude/claude_desktop_config.json",
+    desktopEntry: JSON.stringify({ unibot: { command, args: ["mcp"] } }, null, 2),
+    desktopConnected: connected,
   };
 }
 

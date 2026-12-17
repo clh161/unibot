@@ -254,9 +254,15 @@ describe("simulated backend", () => {
   it("starts a new profile's rules empty and keeps what is saved", async () => {
     const b = await fresh();
     const key = await b.createProfile("Fresh", "Safari");
-    expect(JSON.parse(await b.loadRules(key))).toEqual({ name: "Fresh", referenceSize: [390, 690], screens: [], rules: [] });
-    await b.saveRules(key, '{"name":"Edited","screens":[],"rules":[]}');
-    expect(JSON.parse(await b.loadRules(key)).name).toBe("Edited");
+    const first = await b.loadRules(key);
+    expect(JSON.parse(first.json)).toEqual({ name: "Fresh", referenceSize: [390, 690], screens: [], rules: [] });
+    const saved = await b.saveRules(key, '{"name":"Edited","screens":[],"rules":[]}', first.revision);
+    const again = await b.loadRules(key);
+    expect(JSON.parse(again.json).name).toBe("Edited");
+    expect(again.revision).toBe(saved.revision);
+    expect(await b.rulesRevision(key)).toBe(saved.revision);
+    // A save from the old revision is refused as stale.
+    await expect(b.saveRules(key, '{"name":"Old","screens":[],"rules":[]}', first.revision)).rejects.toThrow(/stale:/);
   });
 });
 
@@ -271,5 +277,20 @@ describe("app identity", () => {
     expect(document.querySelector(".dev-badge")?.textContent).toBe("Dev");
     expect(screen.getByText("Allow Unibot Dev to see the game")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Restart Unibot Dev" })).not.toBeNull();
+  });
+});
+
+describe("connect AI", () => {
+  it("shows the Claude Code line and adds Claude Desktop on the second click", async () => {
+    localStorage.removeItem("unibot.ai.desktop");
+    await openApp();
+    fireEvent.click(screen.getByRole("button", { name: "Connect AI" }));
+    expect(await screen.findByText(/claude mcp add --scope user unibot -- .* mcp/)).toBeTruthy();
+    expect(screen.getByText(/It cannot click/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add to Claude Desktop" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Click again/ }));
+    expect(await screen.findByText(/Restart Claude Desktop/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog", { name: "Connect AI" })).toBeNull();
   });
 });
