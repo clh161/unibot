@@ -107,6 +107,10 @@ pub enum Command {
         #[arg(long)]
         preview: bool,
     },
+    /// Serve the Model Context Protocol on stdin/stdout, so an AI client
+    /// (Claude Desktop, Claude Code) can read and edit profiles and rules.
+    /// It never clicks. Started by the AI client, not by hand.
+    Mcp,
     /// Check macOS permissions without requesting or changing them.
     Doctor,
     /// List visible application windows and their IDs.
