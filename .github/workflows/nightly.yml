@@ -1,0 +1,119 @@
+name: Nightly
+
+# Every push to main builds Unibot.app and a .dmg on macOS and replaces the
+# rolling "nightly" pre-release. Pull requests that touch the packaging only
+# build, so bundling breaks show up before merge; they never publish.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - .github/nightly-notes.md
+      - app/tauri.conf.json
+      - app/Info.plist
+      - app/build.rs
+      - app/icons/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build Unibot.app (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Bundle the app and disk image
+        working-directory: app
+        env:
+          # Drops the "Unibot Dev" name, icon and bundle id (app/src/identity.rs).
+          UNIBOT_RELEASE: "1"
+        # The UI is prebuilt in app/ui/dist. No Developer ID yet: sign ad hoc
+        # ("-") so the app runs on Apple Silicon.
+        run: >
+          npx --yes @tauri-apps/cli@2 build --ci --bundles app,dmg
+          --config '{"bundle":{"active":true,"macOS":{"signingIdentity":"-"}}}'
+      - name: Check and package
+        run: |
+          app=target/release/bundle/macos/Unibot.app
+          plist="$app/Contents/Info.plist"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          id=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$plist")
+          name=$(/usr/libexec/PlistBuddy -c "Print CFBundleName" "$plist")
+          echo "Bundle: $name ($id)"
+          test "$id" = dev.unibot.control-panel
+          test "$name" = Unibot
+          mkdir -p out
+          cp target/release/bundle/dmg/*.dmg out/Unibot-nightly-arm64.dmg
+          ditto -c -k --keepParent "$app" out/Unibot-nightly-arm64.app.zip
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unibot-nightly
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish nightly release
+    needs: build
+    # Only pushes to this repository's main. Never pull requests or forks.
+    if: >
+      github.repository == 'clh161/unibot' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: nightly-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/nightly-notes.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: unibot-nightly
+          path: out
+      - name: Replace the nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sed -e "s|__SHORT_SHA__|${SHA::7}|g" -e "s|__SHA__|$SHA|g" \
+              -e "s|__REPO__|$REPO|g" -e "s|__DATE__|$(date -u '+%Y-%m-%d %H:%M UTC')|g" \
+              .github/nightly-notes.md > notes.md
+          title="Nightly ($(date -u +%Y-%m-%d), ${SHA::7})"
+          # Point the nightly tag at this commit (create it the first time).
+          if gh api "repos/$REPO/git/ref/tags/nightly" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$REPO/git/refs/tags/nightly" -f sha="$SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$REPO/git/refs" -f ref=refs/tags/nightly -f sha="$SHA" >/dev/null
+          fi
+          if gh release view nightly --repo "$REPO" >/dev/null 2>&1; then
+            gh release edit nightly --repo "$REPO" --title "$title" --notes-file notes.md --prerelease --latest=false
+            gh release upload nightly out/* --repo "$REPO" --clobber
+          else
+            gh release create nightly out/* --repo "$REPO" --title "$title" --notes-file notes.md --prerelease --latest=false --verify-tag
+          fi

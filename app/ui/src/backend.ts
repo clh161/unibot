@@ -14,6 +14,8 @@ export interface Profile {
 }
 
 export interface PanelView {
+  /** "Unibot" for a release, "Unibot Dev" for a local build. */
+  appName: string;
   profiles: Profile[];
   profile: string;
   preview: boolean;
@@ -205,6 +207,7 @@ export function mockBackend(): Backend {
       const since = lastClick ?? (log.length ? 0 : null);
       const sinceLast = params.has("stuck") && running ? 195 : since === null ? null : Math.floor(elapsed() - since);
       return {
+        appName: params.has("dev") ? "Unibot Dev" : "Unibot",
         profiles: [...profiles],
         profile,
         preview,
