@@ -116,6 +116,10 @@ async fn lists_the_tools_with_safety_hints() {
         "sample_pixels",
         "find_colour",
         "test_rules",
+        "capture_window",
+        "bot_status",
+        "list_windows",
+        "dry_run_live",
     ] {
         assert!(names.contains(&name), "missing {name}: {names:?}");
     }
@@ -581,5 +585,36 @@ async fn tests_a_draft_rule_and_explains_a_miss() {
             .rules
             .is_empty()
     );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn live_tools_need_the_panel_and_say_when_an_edit_is_live() {
+    let h = Harness::new("panel").await;
+    let error = h.call("bot_status", json!({})).await.unwrap_err();
+    assert!(error.contains("not open"), "{error}");
+    let rev = h.revision("my-game").await;
+    let saved = h
+        .ok("upsert_rule", json!({"key": "my-game", "rule": pixel_rule("a", true), "expectedRevision": rev}))
+        .await;
+    assert!(saved.get("live").is_none());
+
+    // A stand-in panel that is running my-game.
+    unibot_mcp::link::serve(h.store.root(), |request| match request["op"].as_str() {
+        Some("status") => Ok(json!({"running": true, "profile": "my-game"})),
+        Some("windows") => Ok(json!(["Safari"])),
+        _ => anyhow::bail!("Unknown request"),
+    })
+    .unwrap();
+    let status = h.ok("bot_status", json!({})).await;
+    assert_eq!(status["running"], true);
+    assert_eq!(h.ok("list_windows", json!({})).await, json!(["Safari"]));
+    let saved = h
+        .ok(
+            "set_rules_enabled",
+            json!({"key": "my-game", "ids": ["a"], "enabled": false, "expectedRevision": saved["revision"]}),
+        )
+        .await;
+    assert!(saved["live"].as_str().unwrap().contains("live now"), "{saved}");
     h.finish().await;
 }

@@ -1,6 +1,7 @@
 //! The MCP tools. Every write takes the `expectedRevision` the agent read, so
 //! an agent working from stale rules gets "reload and retry" instead of
 //! overwriting a change made in the panel meanwhile.
+use crate::link;
 use crate::vision::{DEFAULT_MAX_SIZE, View, sample};
 use anyhow::{Context, Result, bail, ensure};
 use image::RgbaImage;
@@ -88,9 +89,27 @@ impl UnibotServer {
         key: &str,
         expected: &str,
         edit: impl FnOnce(&mut RuleProfile) -> Result<()>,
-    ) -> Result<SavedRules> {
+    ) -> Result<Value> {
         self.known(key)?;
-        self.store.edit_rules(key, Some(expected), edit)
+        let saved = self.store.edit_rules(key, Some(expected), edit)?;
+        Ok(self.with_live_note(key, saved))
+    }
+
+    fn panel(&self, request: Value) -> Result<Value> {
+        link::request(self.store.root(), &request)
+    }
+
+    /// A write's result, saying so when the bot is running this profile
+    /// right now (the engine picks the change up within a second).
+    fn with_live_note(&self, key: &str, saved: SavedRules) -> Value {
+        let mut value = json!(saved);
+        let running = self.panel(json!({"op": "status"})).is_ok_and(|status| {
+            status["running"] == true && status["profile"].as_str() == Some(key)
+        });
+        if running {
+            value["live"] = json!("The bot is running this profile: the change is live now.");
+        }
+        value
     }
 }
 
@@ -264,6 +283,25 @@ pub struct TestRulesArgs {
     pub verbose: bool,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureArgs {
+    pub key: String,
+    /// A name for the snapshot, e.g. "Shop open".
+    pub name: Option<String>,
+    /// Also return a small picture of it (costs tokens; get_snapshot can show it later).
+    #[serde(default)]
+    pub show: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DryRunArgs {
+    pub key: String,
+    /// How long to watch, 1 to 30 seconds (default 5).
+    pub seconds: Option<u64>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProfileSummary {
@@ -428,11 +466,12 @@ impl UnibotServer {
     ) -> Result<CallToolResult, McpError> {
         reply((|| {
             self.known(&args.key)?;
-            self.store.save_rules(
+            let saved = self.store.save_rules(
                 &args.key,
                 &args.profile.to_json()?,
                 Some(&args.expected_revision),
-            )
+            )?;
+            Ok(self.with_live_note(&args.key, saved))
         })())
     }
 
@@ -634,8 +673,12 @@ impl UnibotServer {
     ) -> Result<CallToolResult, McpError> {
         reply((|| {
             self.known(&args.key)?;
-            self.store
-                .restore_backup(&args.key, &args.backup_id, Some(&args.expected_revision))
+            let saved = self.store.restore_backup(
+                &args.key,
+                &args.backup_id,
+                Some(&args.expected_revision),
+            )?;
+            Ok(self.with_live_note(&args.key, saved))
         })())
     }
 
@@ -784,6 +827,68 @@ impl UnibotServer {
                 results.push(json!({"snapshot": meta.id, "name": meta.name, "result": test}));
             }
             Ok(results)
+        })())
+    }
+
+    #[tool(
+        description = "Capture the profile's game window now, through the open Unibot app, and save it as a snapshot. Never clicks.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn capture_window(
+        &self,
+        Parameters(args): Parameters<CaptureArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        use base64::Engine;
+        let result = (|| {
+            self.known(&args.key)?;
+            let meta: SnapshotMeta = serde_json::from_value(
+                self.panel(json!({"op": "capture", "key": args.key, "name": args.name}))?,
+            )?;
+            let mut content = vec![ContentBlock::text(json!(meta).to_string())];
+            if args.show {
+                let (_, frame) = self.snapshot(&args.key, &meta.id)?;
+                let view = View::new(&frame, None, 512)?;
+                content.push(ContentBlock::image(
+                    base64::engine::general_purpose::STANDARD.encode(view.png()?),
+                    "image/png",
+                ));
+            }
+            Ok(CallToolResult::success(content))
+        })();
+        match result {
+            Ok(done) => Ok(done),
+            Err(error) => reply::<()>(Err(error)),
+        }
+    }
+
+    #[tool(
+        description = "The open Unibot app's state: running or paused, the selected profile, clicks per rule, the last activity and whether it looks stuck.",
+        annotations(read_only_hint = true)
+    )]
+    async fn bot_status(&self) -> Result<CallToolResult, McpError> {
+        reply(self.panel(json!({"op": "status"})))
+    }
+
+    #[tool(
+        description = "Apps with a visible window, for a profile's windowApp.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_windows(&self) -> Result<CallToolResult, McpError> {
+        reply(self.panel(json!({"op": "windows"})))
+    }
+
+    #[tool(
+        description = "Run the saved rules on the live window for a few seconds without clicking: what the bot would do, frame by frame (changes only). Refused while the bot runs.",
+        annotations(read_only_hint = true)
+    )]
+    async fn dry_run_live(
+        &self,
+        Parameters(args): Parameters<DryRunArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        reply((|| {
+            self.known(&args.key)?;
+            let seconds = args.seconds.unwrap_or(5).clamp(1, 30);
+            self.panel(json!({"op": "dry_run", "key": args.key, "seconds": seconds}))
         })())
     }
 }

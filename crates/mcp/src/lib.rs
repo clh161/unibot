@@ -7,6 +7,7 @@
 //! [`unibot_rules::RuleStore`], so edits are revision-checked, locked and
 //! backed up the same way as the panel's own, and a running bot picks them up
 //! live. Nothing listens on the network.
+pub mod link;
 mod server;
 mod vision;
 
