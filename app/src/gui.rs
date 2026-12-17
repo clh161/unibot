@@ -1,7 +1,7 @@
 use crate::{
     cli::{PanelGame, WatchArgs},
     control::RunControl,
-    custom, watch,
+    custom, identity, watch,
     window::{game_window, window_apps},
 };
 use anyhow::{Context, Result};
@@ -80,11 +80,12 @@ fn enter_app_bundle() -> Result<()> {
     // identity. Replace this process (same PID/stdout), so IDE Stop still owns
     // the GUI and worker; never launch an orphaned child application.
     // Every profile shares one app identity, so macOS permissions and the
-    // panel layout apply whichever game is selected.
-    let contents = directory.join("Unibot.app/Contents");
+    // panel layout apply whichever game is selected. Dev builds are
+    // "Unibot Dev.app" with their own identifier (see `identity`).
+    let contents = directory.join(format!("{}.app/Contents", identity::NAME));
     let binaries = contents.join("MacOS");
     fs::create_dir_all(&binaries).context("Cannot prepare Unibot.app")?;
-    fs::write(contents.join("Info.plist"), include_str!("../Info.plist"))?;
+    fs::write(contents.join("Info.plist"), identity::info_plist())?;
     let bundled = binaries.join("unibot");
     let staging = binaries.join(format!(".unibot-{}.tmp", std::process::id()));
     fs::copy(&executable, &staging).context("Cannot prepare control-panel executable")?;
@@ -99,6 +100,8 @@ fn enter_app_bundle() -> Result<()> {
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct PanelView {
+    /// "Unibot", or "Unibot Dev" for a local build.
+    app_name: &'static str,
     profiles: Vec<ProfileView>,
     profile: &'static str,
     preview: bool,
@@ -156,6 +159,7 @@ impl PanelState {
         let game = snapshot.profile;
         let idle = !stopped && !finished;
         PanelView {
+            app_name: identity::NAME,
             profiles: PanelGame::all()
                 .into_iter()
                 .map(|option| ProfileView {
@@ -500,13 +504,19 @@ fn save_window_soon(app: &tauri::AppHandle) {
 }
 
 fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let quit = MenuItem::with_id(app, "quit", "Quit Unibot", true, Some("CmdOrCtrl+Q"))?;
+    let quit = MenuItem::with_id(
+        app,
+        "quit",
+        format!("Quit {}", identity::NAME),
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
     Menu::with_items(
         app,
         &[
             &Submenu::with_items(
                 app,
-                "Unibot",
+                identity::NAME,
                 true,
                 &[
                     &PredefinedMenuItem::hide(app, None)?,
@@ -684,7 +694,7 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context())
         .context("Cannot open the Unibot control panel")?;
     app.run(move |_, event| {
         match event {
@@ -706,12 +716,24 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
     Ok(())
 }
 
-/// The app icon, shown in the Dock while Unibot runs.
-const DOCK_ICON: &[u8] = include_bytes!("../icons/icon-1024.png");
+/// The Tauri context, renamed for dev builds. The identifier also names the
+/// folder that keeps the window size and position, so dev and release each
+/// remember their own.
+fn context() -> tauri::Context<tauri::Wry> {
+    let mut context = tauri::generate_context!();
+    let config = context.config_mut();
+    config.identifier = identity::BUNDLE_ID.into();
+    config.product_name = Some(identity::NAME.into());
+    for window in &mut config.app.windows {
+        window.title = identity::NAME.into();
+    }
+    context
+}
 
 /// `cargo run` starts a bare binary, not a bundled `.app`, so macOS has no
 /// icon file to read and the Dock shows a blank tile. Setting the image on
-/// the running NSApplication gives every launch the Unibot icon.
+/// the running NSApplication gives every launch the Unibot icon (amber with
+/// a DEV ribbon for dev builds).
 fn set_dock_icon() {
     use objc2::AllocAnyThread;
     use objc2_app_kit::{NSApplication, NSImage};
@@ -721,7 +743,7 @@ fn set_dock_icon() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let data = NSData::with_bytes(DOCK_ICON);
+    let data = NSData::with_bytes(identity::DOCK_ICON);
     if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
         let app = NSApplication::sharedApplication(mtm);
         unsafe { app.setApplicationIconImage(Some(&image)) };

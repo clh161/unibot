@@ -20,7 +20,19 @@ Unibot clicks macOS app windows for you, following **colour rules you build in a
 | 🛠️ Xcode Command Line Tools | Needed to build: one dependency compiles Objective-C. |
 | 🟩 Node.js | 20 or later, **only** if you change the panel UI. |
 
-There is no prebuilt app yet, so Unibot is built from source.
+The Rust, Xcode and Node.js rows are only for building from source. To just use Unibot, download the nightly build below.
+
+## Download 📦
+
+Every merge to `main` publishes a fresh build to the rolling **[Nightly pre-release](https://github.com/clh161/unibot/releases/tag/nightly)**, replacing the previous one. Download `Unibot-nightly-arm64.dmg` (Apple Silicon), open it and drag **Unibot** to **Applications**.
+
+> ⚠️ Nightly builds are not notarized yet (no Apple Developer ID), so macOS blocks the first launch:
+>
+> 1. Open Unibot and press **Done** when macOS says it cannot verify the app.
+> 2. In **System Settings > Privacy & Security**, press **Open Anyway** next to the Unibot message. On macOS 14 and older you can instead Control-click (right-click) the app, choose **Open**, then **Open** again.
+> 3. If macOS still refuses, run `xattr -dr com.apple.quarantine /Applications/Unibot.app` once.
+>
+> 🔐 After an update macOS may ask for **Screen Recording** or **Accessibility** again, because each build is a new signature. If so, remove Unibot from that list with **−**, then add it again from the panel. Your profiles and rules are kept.
 
 ## Quick start 🚀
 
@@ -32,6 +44,8 @@ sh scripts/cargo.sh run
 ```
 
 The first build downloads and compiles the dependencies, so it takes a few minutes.
+
+🧪 Builds from source run as **Unibot Dev**, with an amber icon with a DEV ribbon and a **Dev** badge in the panel, so you can tell them from an installed release. Unibot Dev has its own bundle identifier, so macOS asks for its permissions separately and it keeps its own window size. It shares your profiles, rules and snapshots with the released app.
 
 1. The panel opens **paused** on an empty profile called **My game**. Use the pencil next to it to rename it and pick the app whose window it should watch. You can also choose **New profile** in the Profile menu.
 2. Open the **Rules** tab and press **Capture** to screenshot the window.
@@ -60,7 +74,7 @@ The panel shows which permission is missing and opens the right System Settings 
 |---|---|
 | Profiles | `~/Library/Application Support/Unibot/profiles.json` |
 | Preferences (last profile, tab, snapshot per profile) | `~/Library/Application Support/Unibot/settings.json` |
-| Window size and position | `~/Library/Application Support/dev.unibot.control-panel/.window-state.json` |
+| Window size and position | `~/Library/Application Support/dev.unibot.control-panel/.window-state.json` (`dev.unibot.control-panel.dev` for Unibot Dev) |
 | Rules | `…/Unibot/rules/<profile>.json` |
 | Snapshots | `…/Unibot/snapshots/<profile>/` |
 
