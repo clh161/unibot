@@ -8,6 +8,7 @@
 //! backed up the same way as the panel's own, and a running bot picks them up
 //! live. Nothing listens on the network.
 mod server;
+mod vision;
 
 pub use server::UnibotServer;
 

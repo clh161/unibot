@@ -1,7 +1,9 @@
 //! The MCP tools. Every write takes the `expectedRevision` the agent read, so
 //! an agent working from stale rules gets "reload and retry" instead of
 //! overwriting a change made in the panel meanwhile.
+use crate::vision::{DEFAULT_MAX_SIZE, View, sample};
 use anyhow::{Context, Result, bail, ensure};
+use image::RgbaImage;
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     handler::server::wrapper::Parameters,
@@ -14,7 +16,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use unibot_rules::{Rule, RuleProfile, RuleStore, SavedRules, Screen};
+use unibot_core::{Point, Rect};
+use unibot_rules::{Rule, RuleProfile, RuleStore, SavedRules, Screen, SnapshotMeta};
 
 const INSTRUCTIONS: &str = "Unibot clicks app windows by colour rules. These tools read and edit \
 profiles and rules; they never click. Coordinates are fractions (0-1) of the window. Read a \
@@ -63,6 +66,21 @@ impl UnibotServer {
             None => serde_json::from_str(r#"{"name":""}"#)?,
         };
         Ok((profile, revision))
+    }
+
+    /// A saved snapshot's details and full-resolution pixels.
+    fn snapshot(&self, key: &str, id: &str) -> Result<(SnapshotMeta, RgbaImage)> {
+        self.known(key)?;
+        let (meta, png) = self
+            .store
+            .snapshots(key)?
+            .into_iter()
+            .find(|(meta, _)| meta.id == id)
+            .with_context(|| format!("No snapshot `{id}` for `{key}`. Call list_snapshots."))?;
+        let image = image::open(&png)
+            .with_context(|| format!("Cannot read snapshot `{id}`"))?
+            .to_rgba8();
+        Ok((meta, image))
     }
 
     fn edit(
@@ -187,6 +205,63 @@ pub struct RestoreArgs {
     /// Id from list_backups.
     pub backup_id: String,
     pub expected_revision: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GetSnapshotArgs {
+    pub key: String,
+    pub snapshot_id: String,
+    /// Zoom into this area (window fractions) instead of the whole window.
+    pub crop: Option<Rect>,
+    /// Draw lines labelled in percent of the window (35 = 0.35), to read positions off.
+    #[serde(default)]
+    pub grid: bool,
+    /// Draw the profile's checks: rule pixels as crosses and regions as boxes,
+    /// numbered by rule position (1 = first); grey = disabled, white = screens.
+    #[serde(default)]
+    pub annotate: bool,
+    /// Longest side of the picture in pixels (default 800). Smaller costs fewer tokens.
+    pub max_size: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SampleArgs {
+    pub key: String,
+    pub snapshot_id: String,
+    /// Window fractions to read.
+    pub points: Vec<Point>,
+    /// Also report each channel's range within this many frame pixels (0-20).
+    #[serde(default)]
+    pub radius: u32,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FindColourArgs {
+    pub key: String,
+    pub snapshot_id: String,
+    pub rgb: [u8; 3],
+    /// Per-channel tolerance, as in a region check (default 12).
+    pub tolerance: Option<u8>,
+    /// Search only this area (window fractions); default the whole window.
+    pub rect: Option<Rect>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TestRulesArgs {
+    pub key: String,
+    /// Snapshots to test on (default: all, up to 20).
+    pub snapshot_ids: Option<Vec<String>>,
+    /// Only report these rules (all rules still decide which fires).
+    pub rule_ids: Option<Vec<String>>,
+    /// Test this rule file instead of the saved one, without saving it.
+    pub draft_profile: Option<RuleProfile>,
+    /// Include the check tree of passing rules too.
+    #[serde(default)]
+    pub verbose: bool,
 }
 
 #[derive(Serialize)]
@@ -561,6 +636,154 @@ impl UnibotServer {
             self.known(&args.key)?;
             self.store
                 .restore_backup(&args.key, &args.backup_id, Some(&args.expected_revision))
+        })())
+    }
+
+    #[tool(
+        description = "A profile's saved window snapshots (captures), oldest first. Width and height are window points; the PNG may be 2x on Retina.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_snapshots(
+        &self,
+        Parameters(args): Parameters<KeyArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        reply((|| {
+            self.known(&args.key)?;
+            Ok(self
+                .store
+                .snapshots(&args.key)?
+                .into_iter()
+                .map(|(meta, _)| meta)
+                .collect::<Vec<_>>())
+        })())
+    }
+
+    #[tool(
+        description = "Look at a snapshot: a picture, optionally cropped, with a percent grid and the profile's checks drawn on. Read exact colours with sample_pixels, not from the picture.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_snapshot(
+        &self,
+        Parameters(args): Parameters<GetSnapshotArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        use base64::Engine;
+        let result = (|| {
+            let (meta, frame) = self.snapshot(&args.key, &args.snapshot_id)?;
+            let mut view = View::new(&frame, args.crop, args.max_size.unwrap_or(DEFAULT_MAX_SIZE))?;
+            let mut legend = Vec::new();
+            if args.annotate {
+                let (profile, _) = self.load(&args.key)?;
+                view.draw_checks(&profile);
+                legend = profile
+                    .rules
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| format!("{}={}", i + 1, r.id))
+                    .collect();
+            }
+            if args.grid {
+                view.draw_grid();
+            }
+            let info = json!({
+                "snapshot": meta,
+                "crop": view.crop,
+                "picture": [view.image.width(), view.image.height()],
+                "rules": legend,
+            });
+            let png = base64::engine::general_purpose::STANDARD.encode(view.png()?);
+            Ok(CallToolResult::success(vec![
+                ContentBlock::text(info.to_string()),
+                ContentBlock::image(png, "image/png"),
+            ]))
+        })();
+        match result {
+            Ok(done) => Ok(done),
+            Err(error) => reply::<()>(Err(error)),
+        }
+    }
+
+    #[tool(
+        description = "Exact colours at points of a snapshot, read the way the engine reads them, with the colour range around each point when radius is set.",
+        annotations(read_only_hint = true)
+    )]
+    async fn sample_pixels(
+        &self,
+        Parameters(args): Parameters<SampleArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        reply((|| {
+            ensure!(args.points.len() <= 50, "At most 50 points at a time");
+            let (_, frame) = self.snapshot(&args.key, &args.snapshot_id)?;
+            args.points
+                .iter()
+                .map(|p| sample(&frame, *p, args.radius))
+                .collect::<Result<Vec<_>>>()
+        })())
+    }
+
+    #[tool(
+        description = "Find a colour in a snapshot the way a region check does: matching pixel count, their bounds and centre (window fractions), or the nearest colour when none match. Use it to set a region's rect and minPixels.",
+        annotations(read_only_hint = true)
+    )]
+    async fn find_colour(
+        &self,
+        Parameters(args): Parameters<FindColourArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        reply((|| {
+            let (_, frame) = self.snapshot(&args.key, &args.snapshot_id)?;
+            if let Some(rect) = args.rect {
+                rect.validate()?;
+            }
+            Ok(unibot_rules::find_colour(
+                &frame,
+                args.rgb,
+                args.tolerance.unwrap_or(12),
+                args.rect,
+            ))
+        })())
+    }
+
+    #[tool(
+        description = "Test rules on saved snapshots without clicking: per snapshot, the screens showing, which rule would fire first and where, and for each rule that misses why (colour seen vs wanted, pixels matched vs needed). Pass draftProfile to test an edit before saving it.",
+        annotations(read_only_hint = true)
+    )]
+    async fn test_rules(
+        &self,
+        Parameters(args): Parameters<TestRulesArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        reply((|| {
+            let profile = match args.draft_profile {
+                Some(draft) => draft,
+                None => self.load(&args.key)?.0,
+            };
+            self.known(&args.key)?;
+            let all = self.store.snapshots(&args.key)?;
+            let ids: Vec<String> = match args.snapshot_ids {
+                Some(ids) => ids,
+                None => all
+                    .iter()
+                    .rev()
+                    .take(20)
+                    .rev()
+                    .map(|(m, _)| m.id.clone())
+                    .collect(),
+            };
+            ensure!(
+                !ids.is_empty(),
+                "No snapshots yet. Capture the window first."
+            );
+            ensure!(ids.len() <= 20, "At most 20 snapshots at a time");
+            let mut results = Vec::new();
+            for id in &ids {
+                let (meta, frame) = self.snapshot(&args.key, id)?;
+                let test = unibot_rules::test_frame(
+                    &frame,
+                    &profile,
+                    args.rule_ids.as_deref(),
+                    args.verbose,
+                )?;
+                results.push(json!({"snapshot": meta.id, "name": meta.name, "result": test}));
+            }
+            Ok(results)
         })())
     }
 }

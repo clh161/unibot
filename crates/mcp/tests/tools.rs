@@ -111,6 +111,11 @@ async fn lists_the_tools_with_safety_hints() {
         "validate_profile",
         "list_backups",
         "restore_backup",
+        "list_snapshots",
+        "get_snapshot",
+        "sample_pixels",
+        "find_colour",
+        "test_rules",
     ] {
         assert!(names.contains(&name), "missing {name}: {names:?}");
     }
@@ -427,6 +432,154 @@ async fn schema_and_rename() {
     assert_eq!(
         (profile.title.as_str(), profile.window_app.as_str()),
         ("Renamed", "iPhone Mirroring")
+    );
+    h.finish().await;
+}
+
+/// A 200x400 snapshot (a 100x200 window on Retina): dark, with a green
+/// button at the bottom and a gold badge top left.
+fn save_snapshot(store: &RuleStore) {
+    use image::{Rgba, RgbaImage};
+    let mut img = RgbaImage::from_pixel(200, 400, Rgba([20, 20, 30, 255]));
+    for y in 300..340 {
+        for x in 60..140 {
+            img.put_pixel(x, y, Rgba([30, 240, 90, 255]));
+        }
+    }
+    for y in 20..40 {
+        for x in 20..40 {
+            img.put_pixel(x, y, Rgba([255, 200, 23, 255]));
+        }
+    }
+    store
+        .save_snapshot("my-game", &img, 100, 200, "snap-1", "Home")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn reads_colours_and_finds_them_like_the_engine() {
+    let h = Harness::new("vision").await;
+    save_snapshot(&h.store);
+    let list = h.ok("list_snapshots", json!({"key": "my-game"})).await;
+    assert_eq!(list[0]["id"], "snap-1");
+    assert_eq!(
+        (list[0]["width"].as_u64(), list[0]["height"].as_u64()),
+        (Some(100), Some(200))
+    );
+
+    let samples = h
+        .ok(
+            "sample_pixels",
+            json!({"key": "my-game", "snapshotId": "snap-1", "points": [{"x": 0.5, "y": 0.8}, {"x": 0.15, "y": 0.075}], "radius": 2}),
+        )
+        .await;
+    assert_eq!(samples[0]["rgb"], json!([30, 240, 90]));
+    assert_eq!(samples[0]["hex"], "#1EF05A");
+    assert_eq!(samples[1]["rgb"], json!([255, 200, 23]));
+
+    let found = h
+        .ok(
+            "find_colour",
+            json!({"key": "my-game", "snapshotId": "snap-1", "rgb": [30, 238, 92], "tolerance": 4}),
+        )
+        .await;
+    assert_eq!(found["count"], 3200);
+    let centre = &found["centre"];
+    assert!(
+        (centre["x"].as_f64().unwrap() - 0.5).abs() < 0.01,
+        "{found}"
+    );
+    assert!(
+        (centre["y"].as_f64().unwrap() - 0.8).abs() < 0.01,
+        "{found}"
+    );
+    let none = h
+        .ok(
+            "find_colour",
+            json!({"key": "my-game", "snapshotId": "snap-1", "rgb": [0, 0, 255], "tolerance": 4}),
+        )
+        .await;
+    assert_eq!(none["count"], 0);
+    assert!(none["nearest"].is_array());
+    assert!(
+        h.call(
+            "sample_pixels",
+            json!({"key": "my-game", "snapshotId": "nope", "points": []})
+        )
+        .await
+        .unwrap_err()
+        .contains("list_snapshots")
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn shows_a_snapshot_as_a_small_picture() {
+    let h = Harness::new("picture").await;
+    save_snapshot(&h.store);
+    let result = h
+        .client
+        .call_tool(
+            CallToolRequestParams::new("get_snapshot").with_arguments(
+                json!({"key": "my-game", "snapshotId": "snap-1", "grid": true, "annotate": true, "maxSize": 100})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true));
+    let info: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+    assert_eq!(info["picture"], json!([50, 100]));
+    let image = result.content[1].as_image().expect("an image");
+    assert_eq!(image.mime_type, "image/png");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn tests_a_draft_rule_and_explains_a_miss() {
+    let h = Harness::new("test-rules").await;
+    save_snapshot(&h.store);
+    let rule = |rgb: [u8; 3]| {
+        json!({"id": "go", "name": "Go", "when": {"all": [{"region": {"rect": {"x": 0.2, "y": 0.7, "width": 0.6, "height": 0.2}, "rgb": rgb, "tolerance": 6, "minPixels": 100}}]},
+               "do": {"click": {"target": {"found": {"offset": {"x": 0, "y": 0}}}}}})
+    };
+    // A wrong colour: nothing fires, and the miss says what is nearest.
+    let draft = json!({"name": "d", "rules": [rule([30, 200, 90])]});
+    let tested = h
+        .ok(
+            "test_rules",
+            json!({"key": "my-game", "draftProfile": draft}),
+        )
+        .await;
+    let result = &tested[0]["result"];
+    assert_eq!(result["fires"], Value::Null);
+    let why = &result["rules"][0]["why"]["checks"][0];
+    assert_eq!(
+        (why["check"].as_str(), why["matching"].as_u64()),
+        (Some("region"), Some(0))
+    );
+    assert_eq!(why["nearest"], json!([30, 240, 90]));
+
+    // The right colour fires and clicks the button's centre.
+    let draft = json!({"name": "d", "rules": [rule([30, 240, 90])]});
+    let tested = h
+        .ok(
+            "test_rules",
+            json!({"key": "my-game", "draftProfile": draft}),
+        )
+        .await;
+    let result = &tested[0]["result"];
+    assert_eq!(result["fires"], "go");
+    assert!((result["click"]["y"].as_f64().unwrap() - 0.8).abs() < 0.01);
+    // Nothing was saved.
+    assert!(
+        h.store
+            .profile("my-game", r#"{"name":""}"#)
+            .unwrap()
+            .rules
+            .is_empty()
     );
     h.finish().await;
 }
