@@ -277,6 +277,14 @@ fn data_dir_can_be_moved_with_an_env_var() {
     unsafe { std::env::set_var("UNIBOT_DATA_DIR", &dir) };
     assert_eq!(RuleStore::default_location().unwrap().root(), dir);
     unsafe { std::env::remove_var("UNIBOT_DATA_DIR") };
+    #[cfg(windows)]
+    if let Some(app_data) = std::env::var_os("APPDATA") {
+        assert_eq!(
+            RuleStore::default_location().unwrap().root(),
+            std::path::Path::new(&app_data).join("Unibot")
+        );
+    }
+    #[cfg(not(windows))]
     if let Some(home) = std::env::var_os("HOME") {
         assert_eq!(
             RuleStore::default_location().unwrap().root(),

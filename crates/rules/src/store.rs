@@ -119,15 +119,24 @@ impl RuleStore {
         Self { root: root.into() }
     }
 
-    /// `$UNIBOT_DATA_DIR`, else `~/Library/Application Support/Unibot`.
+    /// `$UNIBOT_DATA_DIR`, else `~/Library/Application Support/Unibot`
+    /// (`%APPDATA%\Unibot` on Windows).
     pub fn default_location() -> Result<Self> {
         if let Some(dir) = std::env::var_os("UNIBOT_DATA_DIR") {
             return Ok(Self::new(dir));
         }
-        let home = std::env::var_os("HOME").context("HOME is not set")?;
-        Ok(Self::new(
-            Path::new(&home).join("Library/Application Support/Unibot"),
-        ))
+        #[cfg(windows)]
+        {
+            let app_data = std::env::var_os("APPDATA").context("APPDATA is not set")?;
+            Ok(Self::new(Path::new(&app_data).join("Unibot")))
+        }
+        #[cfg(not(windows))]
+        {
+            let home = std::env::var_os("HOME").context("HOME is not set")?;
+            Ok(Self::new(
+                Path::new(&home).join("Library/Application Support/Unibot"),
+            ))
+        }
     }
 
     pub fn root(&self) -> &Path {

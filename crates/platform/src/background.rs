@@ -7,42 +7,11 @@ use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags};
 use objc2_foundation::{NSPoint, NSProcessInfo};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::{thread, time::Duration};
 use unibot_core::Point;
 
 type SetWindowLocation = unsafe extern "C" fn(*const CGEvent, CGPoint);
 pub(crate) type ClickEvents = (Retained<CGEvent>, Retained<CGEvent>);
 static EVENT_NUMBER: AtomicI32 = AtomicI32::new(1);
-
-#[cfg(test)]
-fn dispatch_click(
-    stop: &std::sync::atomic::AtomicBool,
-    down: impl Fn(),
-    up: impl FnOnce(),
-) -> Result<()> {
-    dispatch_click_with_permit(
-        |post| {
-            if stop.load(Ordering::Relaxed) {
-                return false;
-            }
-            post();
-            true
-        },
-        down,
-        up,
-    )
-}
-
-pub(crate) fn dispatch_click_with_permit(
-    permit: impl FnOnce(&dyn Fn()) -> bool,
-    down: impl Fn(),
-    up: impl FnOnce(),
-) -> Result<()> {
-    ensure!(permit(&down), "Background click cancelled before dispatch");
-    thread::sleep(Duration::from_millis(50));
-    up();
-    Ok(())
-}
 
 fn window_location_setter() -> Result<SetWindowLocation> {
     // SAFETY: Lookup is read-only, the symbol is in CoreGraphics, and this
@@ -177,49 +146,7 @@ pub(crate) fn click_events(window: &WindowInfo, target: Point) -> Result<ClickEv
 mod tests {
     use super::*;
     use objc2_core_graphics::CGEventType;
-    use std::cell::RefCell;
-    use std::sync::atomic::AtomicBool;
     use unibot_core::WindowGeometry;
-
-    #[test]
-    fn cancellation_before_dispatch_sends_neither_mouse_event() {
-        let stop = AtomicBool::new(true);
-        let sent = RefCell::new(Vec::new());
-        assert!(
-            dispatch_click(
-                &stop,
-                || sent.borrow_mut().push("down"),
-                || sent.borrow_mut().push("up")
-            )
-            .is_err()
-        );
-        assert!(sent.borrow().is_empty());
-    }
-
-    #[test]
-    fn cancellation_during_press_always_releases_without_another_down() {
-        let stop = AtomicBool::new(false);
-        let sent = RefCell::new(Vec::new());
-        dispatch_click(
-            &stop,
-            || {
-                sent.borrow_mut().push("down");
-                stop.store(true, Ordering::Relaxed);
-            },
-            || sent.borrow_mut().push("up"),
-        )
-        .unwrap();
-        assert_eq!(*sent.borrow(), vec!["down", "up"]);
-        assert!(
-            dispatch_click(
-                &stop,
-                || sent.borrow_mut().push("down"),
-                || sent.borrow_mut().push("up")
-            )
-            .is_err()
-        );
-        assert_eq!(*sent.borrow(), vec!["down", "up"]);
-    }
 
     #[test]
     fn native_events_carry_window_identity_coordinates_and_no_modifier() {
