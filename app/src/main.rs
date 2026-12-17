@@ -3,10 +3,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod cli;
+mod connect_ai;
 mod control;
 mod custom;
 mod gui;
 mod identity;
+mod link;
 mod report;
 mod watch;
 mod window;
@@ -32,7 +34,8 @@ const NEEDS: [&str; 2] = [
 
 fn main() -> Result<()> {
     let command = Cli::parse().command;
-    if command.is_some() {
+    // MCP talks over the pipes its client gave it; a console would only get in the way.
+    if command.is_some() && !matches!(command, Some(Command::Mcp)) {
         unibot_platform::attach_parent_console();
     }
     match command.unwrap_or(Command::Gui {
@@ -40,6 +43,7 @@ fn main() -> Result<()> {
         preview: false,
     }) {
         Command::Gui { profile, preview } => gui::run(profile, preview)?,
+        Command::Mcp => unibot_mcp::serve_stdio(unibot_rules::RuleStore::default_location()?)?,
         Command::Doctor => print_json(&json!({
             "platform": std::env::consts::OS,
             "screen_recording": screen_recording_allowed(),
@@ -113,6 +117,14 @@ mod tests {
             assert!(args.background && args.forever);
             assert_eq!(args.interval_ms, 10);
         }
+    }
+
+    #[test]
+    fn mcp_is_a_subcommand() {
+        assert!(matches!(
+            Cli::try_parse_from(["unibot", "mcp"]).unwrap().command,
+            Some(Command::Mcp)
+        ));
     }
 
     #[test]

@@ -218,3 +218,7 @@ option { background: var(--bg); }
 .area-num em { font-style: normal; color: var(--faint); font-size: 11px; }
 .area-num input { width: 44px; padding: 2px 4px; appearance: textfield; -moz-appearance: textfield; border-radius: 6px; border: 1px solid var(--card-border); background: transparent; color: inherit; font-family: var(--mono); font-size: 12px; }
 .area-num input::-webkit-inner-spin-button, .area-num input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* A change saved outside the tab (an AI client) while the user was editing. */
+.rules-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.1); font-size: 12px; }
+.rules-conflict span { flex: 1 1 260px; }

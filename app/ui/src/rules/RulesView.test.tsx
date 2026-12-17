@@ -10,15 +10,22 @@ const RED: [number, number, number] = [200, 30, 40];
 
 const saved: string[] = [];
 let stored: RuleProfile;
+/** The rule file's revision on "disk"; bumped by saves and outside edits. */
+let revision = 1;
 
 vi.mock("../backend", () => ({
   isMock: false,
+  isStale: (e: unknown) => String(e).includes("stale:"),
   backend: {
-    loadRules: async () => JSON.stringify(stored),
-    saveRules: async (_key: string, json: string) => {
+    loadRules: async () => ({ json: JSON.stringify(stored), revision: String(revision) }),
+    saveRules: async (_key: string, json: string, expected: string | null) => {
+      if (expected !== null && expected !== String(revision)) throw new Error("stale: changed");
       saved.push(json);
-      return [];
+      stored = JSON.parse(json) as RuleProfile;
+      revision++;
+      return { revision: String(revision), skipped: [] };
     },
+    rulesRevision: async () => String(revision),
     settings: async () => ({ snapshots: {} }),
     listSnapshots: async () => [],
     saveSnapshotChoice: async () => {},
@@ -77,6 +84,7 @@ function clickStage(x: number, y: number) {
 
 beforeEach(() => {
   saved.length = 0;
+  revision = 1;
   stored = { name: "Test", referenceSize: [W, H], screens: [], rules: [regionRule, emptyRule] } as unknown as RuleProfile;
   // jsdom has no 2D canvas; the editor only paints overlays with it.
   HTMLCanvasElement.prototype.getContext = (() =>
@@ -202,5 +210,48 @@ describe("region area", () => {
     fireEvent.pointerUp(stage(), { clientX: 70, clientY: 100, pointerId: 1 });
     expect(area()).toBe("49,79,98,79");
     expect(screen.getByText(/Region has #383941/)).toBeTruthy();
+  });
+});
+
+describe("changes made outside the Rules tab", () => {
+  /** An AI client saves a new rule file while the tab is open. */
+  const outsideEdit = (name: string) => {
+    stored = { ...stored, rules: [{ ...regionRule, name }] } as unknown as RuleProfile;
+    revision += 10;
+  };
+
+  it("loads them when there are no unsaved edits, without saving them back", async () => {
+    await openEditor();
+    act(() => outsideEdit("Made by AI"));
+    await waitFor(() => expect(screen.getAllByText("Made by AI").length).toBeGreaterThan(0), { timeout: 3000 });
+    expect(screen.getByText(/Updated from outside the Rules tab/)).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(saved).toEqual([]);
+  });
+
+  it("asks which copy to keep when both changed, and keeps mine on request", async () => {
+    await openEditor();
+    const input = screen.getByLabelText("Hex colour of check 1") as HTMLInputElement;
+    act(() => outsideEdit("Made by AI"));
+    fireEvent.change(input, { target: { value: "ff8800" } });
+    const banner = await screen.findByRole("alert", {}, { timeout: 3000 });
+    expect(banner.textContent).toMatch(/changed outside the Rules tab/);
+    expect(saved).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Keep my edits" }));
+    await waitFor(() => expect(saved.length).toBe(1));
+    expect(lastSaved().rules[0].name).toBe("Tap button");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("uses the new rules on request and drops the unsaved edit", async () => {
+    await openEditor();
+    act(() => outsideEdit("Made by AI"));
+    fireEvent.change(screen.getByLabelText("Hex colour of check 1"), { target: { value: "ff8800" } });
+    await screen.findByRole("alert", {}, { timeout: 3000 });
+    fireEvent.click(screen.getByRole("button", { name: "Use the new rules" }));
+    await waitFor(() => expect(screen.getAllByText("Made by AI").length).toBeGreaterThan(0));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(saved).toEqual([]);
   });
 });

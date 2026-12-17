@@ -2,11 +2,14 @@
 //! panel, backed up and diffed. Every coordinate is a fraction (0–1) of the
 //! game window, so rules survive window resizes.
 use anyhow::{Result, bail, ensure};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use unibot_core::{Point, Rect};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A profile's rule file. Rules are checked top to bottom on every frame and
+/// the first rule whose checks pass is clicked, so order is priority.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleProfile {
     pub name: String,
@@ -21,7 +24,7 @@ pub struct RuleProfile {
 }
 
 /// A named page or popup, such as a game's city screen, reusable by many rules.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Screen {
     pub id: String,
@@ -29,7 +32,9 @@ pub struct Screen {
     pub check: Check,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A test on the current frame. Colours are `[r, g, b]` and pass when every
+/// channel is within `tolerance` of the frame's pixel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Check {
     /// One pixel must be within `tolerance` of `rgb` on every channel.
@@ -51,40 +56,47 @@ pub enum Check {
         min_pixels: u32,
     },
     /// Another named screen must be showing.
-    Screen {
-        id: String,
-    },
+    Screen { id: String },
+    /// Every check passes.
     All(Vec<Check>),
+    /// At least one check passes.
     Any(Vec<Check>),
+    /// The check fails.
     Not(Box<Check>),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Rule {
+    /// Unique within the profile; lowercase letters, digits and dashes are safest.
     pub id: String,
     pub name: String,
+    /// Disabled rules are kept but never fire.
     #[serde(default = "yes")]
     pub enabled: bool,
     /// Only consider this rule while this screen is showing.
     #[serde(default)]
     pub screen: Option<String>,
+    /// The checks that must pass for the rule to fire. Usually `{"all": [...]}`.
     pub when: Check,
+    /// What to do when it fires.
     #[serde(rename = "do")]
     pub action: RuleAction,
+    /// What to do after the click.
     #[serde(default)]
     pub then: After,
+    /// The rule does not fire again for this long after it fired.
     #[serde(default)]
     pub cooldown_ms: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleAction {
     Click { target: Target },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Target {
     /// Always click this point.
@@ -96,7 +108,7 @@ pub enum Target {
     },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum After {
     /// Go straight back to watching.

@@ -1,7 +1,8 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// A position as fractions (0 to 1) of the window's width and height.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Point {
     pub x: f64,
     pub y: f64,
@@ -23,7 +24,8 @@ impl Point {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// An area as fractions (0 to 1) of the window: top-left corner, width and height.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Rect {
     pub x: f64,
     pub y: f64,

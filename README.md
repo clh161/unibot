@@ -81,8 +81,38 @@ The panel shows which permission is missing and opens the right System Settings 
 | Window size and position | `~/Library/Application Support/dev.unibot.control-panel/.window-state.json` (`dev.unibot.control-panel.dev` for Unibot Dev) |
 | Rules | `…/Unibot/rules/<profile>.json` |
 | Snapshots | `…/Unibot/snapshots/<profile>/` |
+| Backups (before every rule change) and deleted profiles | `…/Unibot/backups/<profile>/`, `…/Unibot/trash/` |
 
 On Windows every `…/Unibot` path is under `%APPDATA%\Unibot`. Set `UNIBOT_DATA_DIR` to use another folder. Nothing leaves your computer.
+
+## AI rule editing 🤖
+
+`unibot mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so Claude (or another MCP client) can write and test rules with you. The easy way to connect: press the ✳ **Connect AI** button in the panel's header. It shows the exact command for this copy of Unibot and can add Unibot to Claude Desktop for you.
+
+By hand, with the path to your Unibot executable (for a source build, `target/debug/Unibot Dev.app/Contents/MacOS/unibot` on a Mac):
+
+```sh
+# Claude Code
+claude mcp add --scope user unibot -- /path/to/unibot mcp
+```
+
+```jsonc
+// Claude Desktop: claude_desktop_config.json, then restart Claude Desktop
+{ "mcpServers": { "unibot": { "command": "/path/to/unibot", "args": ["mcp"] } } }
+```
+
+What the AI can do:
+
+- 🛠️ **Edit**: list, create, rename and delete profiles; add, change, enable, reorder and delete rules and screens; restore backups.
+- 👀 **Look**: capture the game window (through the open panel), view snapshots with a percent grid and the rules drawn on, read exact colours (`sample_pixels`) and find a colour's pixels (`find_colour`).
+- 🧪 **Test**: `test_rules` says which rule would fire on each snapshot and why the others missed. `dry_run_live` runs the rules on the live window for a few seconds without clicking.
+
+What it cannot do:
+
+- 🚫 **Click.** There is no click tool. Only Unibot's engine clicks, and only after you press Run.
+- 🌐 **Reach the network.** It runs on your computer over stdio. The link to the panel is a local socket (a named pipe on Windows), and it reads and writes only Unibot's data folder.
+
+Your edits and the AI's never overwrite each other. Every write names the revision it started from, and a stale one is refused. If the Rules tab has unsaved edits when the AI saves, the tab asks which copy to keep. Every change is backed up first (the newest 50 per profile, in `…/Unibot/backups/`), and deleted profiles go to `…/Unibot/trash/`. Edits to a running profile take effect within a second, like edits in the Rules tab.
 
 ## Running and pausing ⏯️
 
@@ -112,6 +142,7 @@ sh scripts/cargo.sh run -- gui --profile my-game     # open it with a profile se
 sh scripts/cargo.sh run -- gui --preview             # never click, only log
 sh scripts/cargo.sh run -- doctor                    # check permissions
 sh scripts/cargo.sh run -- windows                   # list windows and their IDs
+sh scripts/cargo.sh run -- mcp                       # MCP server on stdio (AI clients start this)
 sh scripts/cargo.sh run -- capture --window ID --output outputs/game.png
 sh scripts/cargo.sh run -p unibot --example pixels -- outputs/game.png 27,1114
 ```
@@ -142,7 +173,8 @@ Pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, che
 
 ```text
 crates/core/              Geometry, colour detection, observations, activity log, action gate
-crates/rules/             Rule file format, evaluation and the on-disk profile store
+crates/rules/             Rule file format, evaluation, explanations and the on-disk profile store
+crates/mcp/               `unibot mcp`: MCP tools for AI clients, and the local link to the panel
 crates/platform/          Window capture, permissions and guarded (background) input for macOS and Windows
 app/                      Tauri control panel, run loop and CLI
 app/ui/                   React panel and rule editor
@@ -161,7 +193,7 @@ app/ui/                   React panel and rule editor
 Planned, in no fixed order. Ideas and pull requests are welcome.
 
 **🧩 Rules**
-- [ ] 🤖 MCP server, so an AI agent can build and fix rules from a snapshot
+- [x] 🤖 MCP server, so an AI agent can build and fix rules from a snapshot
 - [ ] 🔁 Actions beyond a single click: drag and swipe, long-press, key presses and click sequences
 - [ ] 🖼️ Image or template matching alongside pixel checks, for buttons that move around
 - [ ] 🧠 Screens and state: wait-until, counters and simple variables (for example "every 30 minutes")
