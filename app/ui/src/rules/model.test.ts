@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   checkItems,
+  clickFrom,
+  clickIndex,
+  withIds,
   colorAt,
   colorDiff,
   enginePick,
@@ -127,12 +130,24 @@ describe("region checks", () => {
     region: { rect: { x: 0, y: 0, width: 1, height: 1 }, rgb: RED, tolerance, minPixels },
   });
 
-  it("counts matching pixels and reports their centre", () => {
+  it("counts matching pixels and aims at a matching pixel in their middle", () => {
     const o = evaluate(f, region(4), profileWith([]));
     expect(o.passed).toBe(true);
     expect(o.count).toBe(4);
-    expect(o.found!.x).toBeCloseTo(0.3);
-    expect(o.found!.y).toBeCloseTo(0.5);
+    expect(o.found).toEqual(at(2, 4));
+  });
+
+  it("aims at the biggest patch, never the gap between two (like the Rust engine)", () => {
+    // Row y=1: 3 px; row y=7: 5 px. The centre of all 8 is on row 4, which has no red.
+    const rows = frameOf(BLUE);
+    for (let x = 2; x < 5; x++) paint(rows, x, 1, RED);
+    for (let x = 2; x < 7; x++) paint(rows, x, 7, RED);
+    expect(evaluate(rows, region(1), profileWith([])).found).toEqual(at(4, 7));
+    // A ring: its centre is not red, so the nearest ring pixel is used.
+    const ring = frameOf(BLUE);
+    for (let i = 1; i < 8; i++) for (const [x, y] of [[i, 1], [i, 7], [1, i], [7, i]]) paint(ring, x, y, RED);
+    const p = evaluate(ring, region(1), profileWith([])).found!;
+    expect(colorAt(ring, p)).toEqual(RED);
   });
 
   it("needs at least minPixels matches", () => {
@@ -396,5 +411,46 @@ describe("reshapeRect", () => {
     expect(reshapeRect(r, "nw", -5, -5, 100, 100)).toEqual({ x: 5, y: 5, width: 25, height: 25 });
     expect(reshapeRect(r, "ne", -100, 100, 100, 100)).toEqual({ x: 10, y: 26, width: 4, height: 4 });
     expect(reshapeRect(r, "sw", -50, 500, 100, 100)).toEqual({ x: 0, y: 10, width: 30, height: 90 });
+  });
+});
+
+describe("click where found: which condition", () => {
+  const RED: RGB = [255, 0, 0];
+  const BLUE: RGB = [0, 0, 255];
+  // Red at (2,2) inside the region; blue at (7,7) for the pixel check.
+  const frame = paint(paint(frameOf([0, 0, 0]), 2, 2, RED), 7, 7, BLUE);
+  const region: Check = { region: { rect: { x: 0, y: 0, width: 0.5, height: 0.5 }, rgb: RED, tolerance: 0, minPixels: 1 } };
+  const two = (from?: string) =>
+    rule("r", { all: withIds([region, pixel(at(7, 7), BLUE)]) }, {
+      do: { click: { target: { found: { offset: { x: 0, y: 0 }, ...(from ? { from } : {}) } } } },
+    });
+  const target = (r: Rule) => evaluateRule(frame, r, profileWith([r])).target;
+
+  it("defaults to the first region, as old profiles expect", () => {
+    expect(target(two())).toEqual(at(2, 2));
+    expect(clickIndex(two())).toBe(0);
+  });
+
+  it("clicks the chosen pixel or region, and falls back when it is gone", () => {
+    expect(target(two("c-2"))).toEqual(at(7, 7));
+    expect(clickIndex(two("c-2"))).toBe(1);
+    expect(target(two("c-1"))).toEqual(at(2, 2));
+    expect(target(two("gone"))).toEqual(at(2, 2));
+  });
+
+  it("follows the check by id when the list is reordered", () => {
+    const r = two("c-2");
+    const swapped = { ...r, when: { all: [...checkItems(r.when)].reverse() } };
+    expect(clickIndex(swapped)).toBe(0);
+    expect(target(swapped)).toEqual(at(7, 7));
+  });
+
+  it("clickFrom names old checks with ids and keeps the offset", () => {
+    const old = rule("r", { all: [region, pixel(at(7, 7), BLUE)] }, {
+      do: { click: { target: { found: { offset: { x: 0.1, y: 0 } } } } },
+    });
+    const next = clickFrom(old, 1);
+    expect(next.do.click.target).toEqual({ found: { offset: { x: 0.1, y: 0 }, from: "c-2" } });
+    expect(checkItems(next.when).map((c) => ("pixel" in c ? c.pixel.id : "region" in c ? c.region.id : null))).toEqual(["c-1", "c-2"]);
   });
 });

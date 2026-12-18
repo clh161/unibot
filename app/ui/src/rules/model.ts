@@ -5,8 +5,9 @@ export type RGB = [number, number, number];
 export interface Pt { x: number; y: number }
 export interface Rect { x: number; y: number; width: number; height: number }
 
-export type PixelCheck = { pixel: { point: Pt; rgb: RGB; tolerance: number } };
-export type RegionCheck = { region: { rect: Rect; rgb: RGB; tolerance: number; minPixels: number } };
+// `id` names a pixel or region check so "Click where found" can point at it.
+export type PixelCheck = { pixel: { point: Pt; rgb: RGB; tolerance: number; id?: string } };
+export type RegionCheck = { region: { rect: Rect; rgb: RGB; tolerance: number; minPixels: number; id?: string } };
 export type ScreenCheck = { screen: { id: string } };
 export type Check =
   | PixelCheck
@@ -16,7 +17,8 @@ export type Check =
   | { any: Check[] }
   | { not: Check };
 
-export type Target = { fixed: Pt } | { found: { offset: Pt } };
+/** `found.from` is the id of the check whose position is clicked; unset means the first region. */
+export type Target = { fixed: Pt } | { found: { offset: Pt; from?: string } };
 export type After = "nothing" | { wait: { ms: number } } | { waitUntil: { check: Check; timeoutMs: number } };
 
 export interface Rule {
@@ -90,7 +92,9 @@ export function evaluate(frame: Frame, check: Check, profile: RuleProfile, depth
     const top = Math.floor(rect.y * frame.height);
     const right = Math.min(frame.width, Math.ceil((rect.x + rect.width) * frame.width));
     const bottom = Math.min(frame.height, Math.ceil((rect.y + rect.height) * frame.height));
-    let count = 0, sx = 0, sy = 0;
+    const rw = Math.max(0, right - left), rh = Math.max(0, bottom - top);
+    const mask = new Uint8Array(rw * rh);
+    let count = 0;
     for (let y = top; y < bottom; y++) {
       for (let x = left; x < right; x++) {
         const i = (y * frame.width + x) * 4;
@@ -99,14 +103,15 @@ export function evaluate(frame: Frame, check: Check, profile: RuleProfile, depth
           Math.abs(frame.data[i + 1] - rgb[1]),
           Math.abs(frame.data[i + 2] - rgb[2]),
         );
-        if (d <= tolerance) { count++; sx += x; sy += y; }
+        if (d <= tolerance) { count++; mask[(y - top) * rw + (x - left)] = 1; }
       }
     }
     if (count === 0 || count < Math.max(1, minPixels)) return { passed: false, count };
+    const [ax, ay] = aim(mask, rw, rh)!;
     return {
       passed: true,
       count,
-      found: { x: (sx / count + 0.5) / frame.width, y: (sy / count + 0.5) / frame.height },
+      found: { x: (left + ax + 0.5) / frame.width, y: (top + ay + 0.5) / frame.height },
     };
   }
   if ("screen" in check) {
@@ -132,6 +137,49 @@ export function evaluate(frame: Frame, check: Check, profile: RuleProfile, depth
   return { passed: !evaluate(frame, check.not, profile, depth + 1).passed };
 }
 
+/**
+ * Where to click among the matches of a w×h area (row-major mask): in the
+ * biggest touching patch, the matching pixel nearest that patch's centre, so
+ * the click always lands on the colour. Ties go to what comes first reading
+ * top to bottom. Mirrors `aim` in crates/rules/src/eval.rs.
+ */
+export function aim(mask: ArrayLike<number>, w: number, h: number): [number, number] | null {
+  const label = new Uint32Array(mask.length);
+  let best: number[] | null = null;
+  let next = 0;
+  for (let start = 0; start < mask.length; start++) {
+    if (!mask[start] || label[start]) continue;
+    label[start] = ++next;
+    const stack = [start];
+    const patch: number[] = [];
+    while (stack.length) {
+      const i = stack.pop()!;
+      patch.push(i);
+      const x = i % w, y = (i / w) | 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if ((!dx && !dy) || nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const j = ny * w + nx;
+          if (mask[j] && !label[j]) { label[j] = next; stack.push(j); }
+        }
+      }
+    }
+    if (!best || patch.length > best.length) best = patch;
+  }
+  if (!best) return null;
+  best.sort((a, b) => a - b);
+  let cx = 0, cy = 0;
+  for (const i of best) { cx += i % w; cy += (i / w) | 0; }
+  cx /= best.length; cy /= best.length;
+  let pick = best[0], pickD = Infinity;
+  for (const i of best) {
+    const d = (i % w - cx) ** 2 + (((i / w) | 0) - cy) ** 2;
+    if (d < pickD) { pickD = d; pick = i; }
+  }
+  return [pick % w, (pick / w) | 0];
+}
+
 export interface RuleResult {
   /** Why the rule does or does not fire on this frame. */
   status: "disabled" | "off-screen" | "no-match" | "no-target" | "match";
@@ -148,14 +196,79 @@ export function evaluateRule(frame: Frame, rule: Rule, profile: RuleProfile): Ru
   const outcome = evaluate(frame, rule.when, profile);
   if (!outcome.passed) return { status: "no-match" };
   const t = rule.do.click.target;
+  const source = clickSource(rule);
+  const found = source ? position(frame, source, profile) : outcome.found;
   const target =
-    "fixed" in t
-      ? t.fixed
-      : outcome.found && { x: outcome.found.x + t.found.offset.x, y: outcome.found.y + t.found.offset.y };
+    "fixed" in t ? t.fixed : found && { x: found.x + t.found.offset.x, y: found.y + t.found.offset.y };
   if (!target || !(target.x >= 0 && target.x < 1 && target.y >= 0 && target.y < 1)) {
-    return { status: "no-target", found: outcome.found };
+    return { status: "no-target", found };
   }
-  return { status: "match", target, found: outcome.found };
+  return { status: "match", target, found };
+}
+
+/** Where a pixel or region check would be clicked, if it passes (mirrors FrameEvaluator::position). */
+export function position(frame: Frame, check: Check, profile: RuleProfile): Pt | undefined {
+  if ("pixel" in check) return evaluate(frame, check, profile).passed ? check.pixel.point : undefined;
+  if ("region" in check) return evaluate(frame, check, profile).found;
+  return undefined;
+}
+
+/** The id of a pixel or region check (not an inverted one), the kinds "Click where found" can use. */
+export function positionalId(check: Check): string | undefined {
+  if ("pixel" in check) return check.pixel.id;
+  if ("region" in check) return check.region.id;
+  return undefined;
+}
+
+const isPositional = (c: Check) => "pixel" in c || "region" in c;
+
+/** The check a "Click where found" rule clicks when `from` names one (mirrors Rule::click_source). */
+export function clickSource(rule: Rule): Check | undefined {
+  const t = rule.do.click.target;
+  if (!("found" in t) || !t.found.from) return undefined;
+  const from = t.found.from;
+  const search = (c: Check): Check | undefined =>
+    isPositional(c) && positionalId(c) === from
+      ? c
+      : "all" in c
+        ? c.all.map(search).find(Boolean)
+        : "any" in c
+          ? c.any.map(search).find(Boolean)
+          : undefined;
+  return search(rule.when);
+}
+
+/** Which of a rule's listed checks "Click where found" clicks: the chosen one, else the first region. */
+export function clickIndex(rule: Rule): number | null {
+  const t = rule.do.click.target;
+  if (!("found" in t)) return null;
+  const items = checkItems(rule.when);
+  const source = clickSource(rule);
+  const i = source ? items.indexOf(source) : items.findIndex((c) => "region" in c);
+  return i >= 0 ? i : null;
+}
+
+/** The listed checks "Click where found" can use, by index: pixels and regions that are not inverted. */
+export const clickChoices = (items: Check[]): number[] =>
+  items.flatMap((c, i) => (isPositional(c) ? [i] : []));
+
+/** Gives every pixel and region check an id ("c-1", "c-2", …), keeping ids it already has. */
+export function withIds(items: Check[]): Check[] {
+  const taken = items.map(positionalId).filter((id): id is string => !!id);
+  return items.map((c) => {
+    if (!isPositional(c) || positionalId(c)) return c;
+    const id = uid("c", taken);
+    taken.push(id);
+    return "pixel" in c ? { pixel: { ...c.pixel, id } } : { region: { ...(c as RegionCheck).region, id } };
+  });
+}
+
+/** `rule` clicking where listed check `i` is found, naming that check by a stable id. */
+export function clickFrom(rule: Rule, i: number): Rule {
+  const items = withIds(checkItems(rule.when));
+  const t = rule.do.click.target;
+  const offset = "found" in t ? t.found.offset : { x: 0, y: 0 };
+  return { ...rule, when: { all: items }, do: { click: { target: { found: { offset, from: positionalId(items[i]) } } } } };
 }
 
 /** Colour differences at or below this look like the same colour drifting between frames. */
@@ -211,7 +324,9 @@ export function explainRule(frame: Frame, rule: Rule, profile: RuleProfile): str
       return `screen "${name}" is not showing`;
     }
     case "no-target":
-      return "matched, but the click point is outside the window";
+      return res.found || "fixed" in rule.do.click.target
+        ? "matched, but the click point is outside the window"
+        : "matched, but there is no found position to click: choose a condition under Do";
     case "no-match": {
       const items = checkItems(rule.when);
       if (!items.length) return "no checks yet";

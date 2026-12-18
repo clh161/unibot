@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { backend, isMock, isStale, type Profile } from "../backend";
 import {
-  checkItems, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, parseHex, reshapeRect, withColor, withRect, round4, uid, ruleVerdict, screenVerdict,
+  checkItems, clickChoices, clickFrom, clickIndex, withIds, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, parseHex, reshapeRect, withColor, withRect, round4, uid, ruleVerdict, screenVerdict,
   type After, type Check, type Handle, type Rect, type Frame, type Outcome, type Pt, type RGB, type Rule, type RuleProfile, type RuleResult,
 } from "./model";
 import { SNAP_H, SNAP_W, blankSnapshot, decodeSnapshot, sampleSnapshots, type Snapshot } from "./snapshots";
@@ -263,11 +263,13 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
     }
   };
   const addItem = (c: Check) => {
-    setItems([...items, c]);
+    // Pixels and regions get an id so "Click where found" can name them.
+    const next = rule ? withIds([...items, c]) : [...items, c];
+    setItems(next);
     setFocus(items.length);
     // A rule's first region usually means "click that thing wherever it is".
     if (rule && "region" in c && !items.some((x) => "region" in x) && "fixed" in rule.do.click.target) {
-      updateRule(rule.id, (r) => ({ ...r, when: { all: [...items, c] }, do: { click: { target: { found: { offset: { x: 0, y: 0 } } } } } }));
+      updateRule(rule.id, (r) => clickFrom({ ...r, when: { all: next } }, items.length));
     }
   };
   const reshape = (rect: Rect) => {
@@ -897,9 +899,11 @@ interface CheckListProps {
   tool: Tool;
   setTool: (t: Tool) => void;
   exclude?: string;
+  /** The check "Click where found" clicks, marked on its card. */
+  clicked?: number | null;
 }
 
-function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, setTool, exclude }: CheckListProps) {
+function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, setTool, exclude, clicked }: CheckListProps) {
   const replace = (i: number, c: Check) => setItems(items.map((x, j) => (j === i ? c : x)));
   const screens = profile.screens.filter((s) => s.id !== exclude);
   return (
@@ -917,6 +921,7 @@ function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, set
           outcome={evaluate(frame, c, profile)}
           inner={"not" in c ? evaluate(frame, c.not, profile) : undefined}
           focused={focus === i}
+          clicks={clicked === i}
           onFocus={() => setFocus(focus === i ? null : i)}
           onChange={(n) => replace(i, n)}
           onRemove={() => {
@@ -957,6 +962,7 @@ function CheckRow(props: {
   outcome: Outcome;
   inner?: Outcome;
   focused: boolean;
+  clicks?: boolean;
   onFocus: () => void;
   onChange: (c: Check) => void;
   onRemove: () => void;
@@ -976,7 +982,12 @@ function CheckRow(props: {
   const base = inverted ? check.not : check;
   const detail = props.inner ?? outcome;
   const wrap = (c: Check): Check => (inverted ? { not: c } : c);
-  const pass = <span className={"verdict " + (outcome.passed ? "pass" : "fail")}>{outcome.passed ? "✓" : "✗"}</span>;
+  const pass = (
+    <>
+      {props.clicks && <span className="clicks-tag" title="Do clicks where this condition is found">clicks here</span>}
+      <span className={"verdict " + (outcome.passed ? "pass" : "fail")}>{outcome.passed ? "✓" : "✗"}</span>
+    </>
+  );
 
   let body;
   if ("pixel" in base) {
@@ -1195,7 +1206,8 @@ function RuleEditor(props: {
   const { rule, profile, frame, winner, update } = props;
   const geo = useGeo();
   const res = evaluateRule(frame, rule, profile);
-  const hasRegion = props.items.some((c) => "region" in c);
+  const choices = clickChoices(props.items);
+  const clicked = clickIndex(rule);
   const t = rule.do.click.target;
   const winnerName = profile.rules.find((r) => r.id === winner)?.name;
   const then = rule.then;
@@ -1227,7 +1239,7 @@ function RuleEditor(props: {
 
       <div className="block">
         <span className="eyebrow">When all of these match</span>
-        <CheckList {...props} />
+        <CheckList {...props} clicked={clicked} />
       </div>
 
       <div className="block">
@@ -1238,9 +1250,12 @@ function RuleEditor(props: {
           </button>
           <button
             className={"found" in t ? "on" : ""}
-            disabled={!hasRegion}
-            title={hasRegion ? "" : "Add a Region check first"}
-            onClick={() => update((r) => ({ ...r, do: { click: { target: { found: { offset: { x: 0, y: 0 } } } } } }))}
+            disabled={choices.length === 0}
+            title={choices.length ? "" : "Add a Pixel or Region check first"}
+            onClick={() => {
+              const first = choices.find((i) => "region" in props.items[i]) ?? choices[0];
+              update((r) => clickFrom(r, first));
+            }}
           >
             Click where found
           </button>
@@ -1253,14 +1268,34 @@ function RuleEditor(props: {
             </button>
           </div>
         ) : (
+          <>
           <div className="row">
-            <span className="faint">Centre of the found colour, moved by</span>
+            <label className="field inline">
+              of condition
+              <select
+                aria-label="Click where this condition is found"
+                value={clicked ?? ""}
+                onChange={(e) => update((r) => clickFrom(r, Number(e.target.value)))}
+              >
+                {clicked === null && <option value="">Choose…</option>}
+                {choices.map((i) => (
+                  <option key={i} value={i}>
+                    #{i + 1} {describePositional(props.items[i], geo)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="row">
+            <span className="faint">
+              {clicked !== null && "pixel" in props.items[clicked] ? "That pixel, moved by" : "Centre of the found colour, moved by"}
+            </span>
             <label className="field inline">
               offset X
               <input
                 type="number"
                 value={Math.round(t.found.offset.x * geo.w)}
-                onChange={(e) => update((r) => ({ ...r, do: { click: { target: { found: { offset: { x: round4((Number(e.target.value) || 0) / geo.w), y: t.found.offset.y } } } } } }))}
+                onChange={(e) => update((r) => ({ ...r, do: { click: { target: { found: { ...t.found, offset: { x: round4((Number(e.target.value) || 0) / geo.w), y: t.found.offset.y } } } } } }))}
               />
             </label>
             <label className="field inline">
@@ -1268,10 +1303,11 @@ function RuleEditor(props: {
               <input
                 type="number"
                 value={Math.round(t.found.offset.y * geo.h)}
-                onChange={(e) => update((r) => ({ ...r, do: { click: { target: { found: { offset: { x: t.found.offset.x, y: round4((Number(e.target.value) || 0) / geo.h) } } } } } }))}
+                onChange={(e) => update((r) => ({ ...r, do: { click: { target: { found: { ...t.found, offset: { x: t.found.offset.x, y: round4((Number(e.target.value) || 0) / geo.h) } } } } } }))}
               />
             </label>
           </div>
+          </>
         )}
       </div>
 
@@ -1493,3 +1529,13 @@ const svg = { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke:
 const PipetteIcon = () => (<svg {...svg}><path d="m2 22 1-1h3l9-9" /><path d="M3 21v-3l9-9" /><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" /></svg>);
 const RegionIcon = () => (<svg {...svg}><rect x="4" y="4" width="16" height="16" rx="2" strokeDasharray="3 3" /></svg>);
 const TargetIcon = () => (<svg {...svg}><circle cx="12" cy="12" r="7" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg>);
+
+/** "Region #839B5B" or "Pixel (264, 342)", naming a check in the Do picker. */
+function describePositional(c: Check, geo: { px: (p: Pt) => { x: number; y: number } }): string {
+  if ("region" in c) return `Region ${hex(c.region.rgb)}`;
+  if ("pixel" in c) {
+    const p = geo.px(c.pixel.point);
+    return `Pixel (${p.x}, ${p.y})`;
+  }
+  return "";
+}
