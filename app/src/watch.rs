@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn follows_the_app_to_its_new_window_only_when_the_old_one_is_gone() {
-        let game = "HordeRush";
+        let game = "Some Game";
         // Still open: keep it.
         assert_eq!(
             reopened_window(8114, &[(8114, game), (5, "Chrome")], game),
@@ -323,7 +323,7 @@ mod tests {
         );
         // Reopened with a new id.
         assert_eq!(
-            reopened_window(8114, &[(10803, "hordeRush"), (5, "Chrome")], game),
+            reopened_window(8114, &[(10803, "some game"), (5, "Chrome")], game),
             Some(10803)
         );
         // Not open again yet, or two windows to choose from: wait.
