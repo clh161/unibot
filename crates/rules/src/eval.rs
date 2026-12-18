@@ -57,12 +57,23 @@ impl<'a> FrameEvaluator<'a> {
         passed
     }
 
+    /// Where a pixel or region check would be clicked: the pixel's own point
+    /// or the centre of the region's matching colour, if the check passes.
+    pub fn position(&mut self, check: &'a Check) -> Option<Point> {
+        match check {
+            Check::Pixel { point, .. } => self.check(check).passed.then_some(*point),
+            Check::Region { .. } => self.check(check).found,
+            _ => None,
+        }
+    }
+
     pub fn check(&mut self, check: &'a Check) -> Outcome {
         match check {
             Check::Pixel {
                 point,
                 rgb,
                 tolerance,
+                ..
             } => {
                 if pixel_matches(self.frame, *point, *rgb, *tolerance) {
                     Outcome::PASS
@@ -75,6 +86,7 @@ impl<'a> FrameEvaluator<'a> {
                 rgb,
                 tolerance,
                 min_pixels,
+                ..
             } => region(self.frame, rect, *rgb, *tolerance, *min_pixels),
             Check::Screen { id } => {
                 if self.screen(id) {

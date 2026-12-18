@@ -100,8 +100,9 @@ impl GameModule for RuleEngine {
             let RuleAction::Click { target } = &rule.action;
             let point = match target {
                 Target::Fixed(point) => Some(*point),
-                Target::Found { offset } => outcome
-                    .found
+                Target::Found { offset, .. } => rule
+                    .click_source()
+                    .map_or(outcome.found, |source| eval.position(source))
                     .map(|found| Point::new(found.x + offset.x, found.y + offset.y)),
             };
             if let Some(point) = point.filter(|p| p.validate().is_ok()) {

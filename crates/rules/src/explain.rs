@@ -101,6 +101,7 @@ fn explain_at(frame: &RgbaImage, profile: &RuleProfile, check: &Check, depth: us
             point,
             rgb,
             tolerance,
+            ..
         } => {
             let seen = pixel_at(frame, *point);
             let passed = unibot_core::pixel_matches(frame, *point, *rgb, *tolerance);
@@ -118,6 +119,7 @@ fn explain_at(frame: &RgbaImage, profile: &RuleProfile, check: &Check, depth: us
             rgb,
             tolerance,
             min_pixels,
+            ..
         } => {
             let search = find_colour(frame, *rgb, *tolerance, Some(*rect));
             let passed = search.count > 0 && search.count >= u64::from((*min_pixels).max(1));
@@ -345,10 +347,15 @@ pub fn test_frame(
                 target: Target::Fixed(point),
             } => Some(*point),
             RuleAction::Click {
-                target: Target::Found { offset },
-            } => why
-                .found()
-                .map(|f| Point::new(f.x + offset.x, f.y + offset.y)),
+                target: Target::Found { offset, .. },
+            } => match run.click_source() {
+                Some(source) if why.passed() => {
+                    crate::FrameEvaluator::new(frame, &runnable).position(source)
+                }
+                Some(_) => None,
+                None => why.found(),
+            }
+            .map(|f| Point::new(f.x + offset.x, f.y + offset.y)),
         }
         .filter(|p| p.validate().is_ok());
         let passed = screen_missing.is_none() && why.passed() && target.is_some();

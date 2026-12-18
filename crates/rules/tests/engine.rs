@@ -211,3 +211,56 @@ fn sample_profile_loads_and_round_trips() {
     let again = RuleProfile::from_json(&profile.to_json().unwrap()).unwrap();
     assert_eq!(profile, again);
 }
+
+/// A region (check 1) and a pixel (check 2), clicking where `from` points.
+fn two_checks(from: &str) -> String {
+    format!(
+        r#"{{ "name": "pick", "rules": [
+          {{ "id": "level", "name": "Level up",
+             "when": {{ "all": [
+               {{ "region": {{ "rect": {{ "x": 0.0, "y": 0.5, "width": 1.0, "height": 0.5 }},
+                              "rgb": [30, 240, 90], "minPixels": 20, "id": "c1" }} }},
+               {{ "pixel": {{ "point": {{ "x": 0.105, "y": 0.105 }}, "rgb": [255, 200, 23], "id": "c2" }} }} ] }},
+             "do": {{ "click": {{ "target": {{ "found": {{ "offset": {{ "x": 0, "y": 0 }}{from} }} }} }} }} }}
+        ] }}"#
+    )
+}
+
+#[test]
+fn click_where_found_uses_the_chosen_check() {
+    let mut img = frame();
+    paint(&mut img, 60, 140, 10, 10, GREEN);
+    paint(&mut img, 5, 15, 10, 10, GOLD);
+    let region = Point::new(0.65, 145.0 / 200.0);
+    let pixel = Point::new(0.105, 0.105);
+    for (from, want) in [
+        ("", region),                    // old profiles: the first region
+        (r#", "from": "c1""#, region),   // the region, chosen
+        (r#", "from": "c2""#, pixel),    // the pixel, chosen
+        (r#", "from": "gone""#, region), // a removed check falls back
+    ] {
+        let action = decide(&mut engine(&two_checks(from)), &img, 0).unwrap();
+        assert!(
+            (action.target.x - want.x).abs() < 1e-9 && (action.target.y - want.y).abs() < 1e-9,
+            "{from}: {:?}",
+            action.target
+        );
+    }
+}
+
+#[test]
+fn click_where_found_may_point_at_a_pixel_without_any_region() {
+    let json = r#"{ "name": "x", "rules": [ { "id": "a", "name": "A",
+        "when": { "pixel": { "point": { "x": 0.105, "y": 0.105 }, "rgb": [255, 200, 23], "id": "p" } },
+        "do": { "click": { "target": { "found": { "offset": { "x": 0.1, "y": 0 }, "from": "p" } } } } } ] }"#;
+    let mut img = frame();
+    paint(&mut img, 5, 15, 10, 10, GOLD);
+    let action = decide(&mut engine(json), &img, 0).unwrap();
+    assert!(
+        (action.target.x - 0.205).abs() < 1e-9,
+        "{:?}",
+        action.target
+    );
+    // Pointing at a check that does not exist still needs a region.
+    assert!(RuleProfile::from_json(&json.replace(r#""from": "p""#, r#""from": "q""#)).is_err());
+}

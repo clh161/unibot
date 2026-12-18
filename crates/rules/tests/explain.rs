@@ -147,3 +147,21 @@ fn colour_search_gives_bounds_centre_or_nearest() {
     );
     assert_eq!(elsewhere.count, 0);
 }
+
+#[test]
+fn test_frame_clicks_the_chosen_check_like_the_engine() {
+    let json = r#"{ "name": "t", "rules": [ { "id": "level", "name": "Level up",
+        "when": { "all": [
+          { "region": { "rect": { "x": 0.5, "y": 0.1, "width": 0.5, "height": 0.4 },
+                        "rgb": [200, 0, 200], "tolerance": 8, "minPixels": 30, "id": "c1" } },
+          { "pixel": { "point": { "x": 0.105, "y": 0.105 }, "rgb": [255, 200, 23], "id": "c2" } } ] },
+        "do": { "click": { "target": { "found": { "offset": { "x": 0, "y": 0 }, "from": "c2" } } } } } ] }"#;
+    let profile: RuleProfile = serde_json::from_str(json).unwrap();
+    let mut frame = RgbaImage::from_pixel(100, 200, Rgba([20, 20, 30, 255]));
+    paint(&mut frame, 70, 40, 10, 10, [204, 2, 198]);
+    paint(&mut frame, 5, 15, 10, 10, [255, 200, 23]);
+    let t = test_frame(&frame, &profile, None, false).unwrap();
+    let pick = t.fires.clone().zip(t.click);
+    assert_eq!(pick, engine_pick(&profile, &frame));
+    assert_eq!(pick, Some(("level".to_string(), Point::new(0.105, 0.105))));
+}

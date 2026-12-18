@@ -5,8 +5,9 @@ export type RGB = [number, number, number];
 export interface Pt { x: number; y: number }
 export interface Rect { x: number; y: number; width: number; height: number }
 
-export type PixelCheck = { pixel: { point: Pt; rgb: RGB; tolerance: number } };
-export type RegionCheck = { region: { rect: Rect; rgb: RGB; tolerance: number; minPixels: number } };
+// `id` names a pixel or region check so "Click where found" can point at it.
+export type PixelCheck = { pixel: { point: Pt; rgb: RGB; tolerance: number; id?: string } };
+export type RegionCheck = { region: { rect: Rect; rgb: RGB; tolerance: number; minPixels: number; id?: string } };
 export type ScreenCheck = { screen: { id: string } };
 export type Check =
   | PixelCheck
@@ -16,7 +17,8 @@ export type Check =
   | { any: Check[] }
   | { not: Check };
 
-export type Target = { fixed: Pt } | { found: { offset: Pt } };
+/** `found.from` is the id of the check whose position is clicked; unset means the first region. */
+export type Target = { fixed: Pt } | { found: { offset: Pt; from?: string } };
 export type After = "nothing" | { wait: { ms: number } } | { waitUntil: { check: Check; timeoutMs: number } };
 
 export interface Rule {
@@ -148,14 +150,79 @@ export function evaluateRule(frame: Frame, rule: Rule, profile: RuleProfile): Ru
   const outcome = evaluate(frame, rule.when, profile);
   if (!outcome.passed) return { status: "no-match" };
   const t = rule.do.click.target;
+  const source = clickSource(rule);
+  const found = source ? position(frame, source, profile) : outcome.found;
   const target =
-    "fixed" in t
-      ? t.fixed
-      : outcome.found && { x: outcome.found.x + t.found.offset.x, y: outcome.found.y + t.found.offset.y };
+    "fixed" in t ? t.fixed : found && { x: found.x + t.found.offset.x, y: found.y + t.found.offset.y };
   if (!target || !(target.x >= 0 && target.x < 1 && target.y >= 0 && target.y < 1)) {
-    return { status: "no-target", found: outcome.found };
+    return { status: "no-target", found };
   }
-  return { status: "match", target, found: outcome.found };
+  return { status: "match", target, found };
+}
+
+/** Where a pixel or region check would be clicked, if it passes (mirrors FrameEvaluator::position). */
+export function position(frame: Frame, check: Check, profile: RuleProfile): Pt | undefined {
+  if ("pixel" in check) return evaluate(frame, check, profile).passed ? check.pixel.point : undefined;
+  if ("region" in check) return evaluate(frame, check, profile).found;
+  return undefined;
+}
+
+/** The id of a pixel or region check (not an inverted one), the kinds "Click where found" can use. */
+export function positionalId(check: Check): string | undefined {
+  if ("pixel" in check) return check.pixel.id;
+  if ("region" in check) return check.region.id;
+  return undefined;
+}
+
+const isPositional = (c: Check) => "pixel" in c || "region" in c;
+
+/** The check a "Click where found" rule clicks when `from` names one (mirrors Rule::click_source). */
+export function clickSource(rule: Rule): Check | undefined {
+  const t = rule.do.click.target;
+  if (!("found" in t) || !t.found.from) return undefined;
+  const from = t.found.from;
+  const search = (c: Check): Check | undefined =>
+    isPositional(c) && positionalId(c) === from
+      ? c
+      : "all" in c
+        ? c.all.map(search).find(Boolean)
+        : "any" in c
+          ? c.any.map(search).find(Boolean)
+          : undefined;
+  return search(rule.when);
+}
+
+/** Which of a rule's listed checks "Click where found" clicks: the chosen one, else the first region. */
+export function clickIndex(rule: Rule): number | null {
+  const t = rule.do.click.target;
+  if (!("found" in t)) return null;
+  const items = checkItems(rule.when);
+  const source = clickSource(rule);
+  const i = source ? items.indexOf(source) : items.findIndex((c) => "region" in c);
+  return i >= 0 ? i : null;
+}
+
+/** The listed checks "Click where found" can use, by index: pixels and regions that are not inverted. */
+export const clickChoices = (items: Check[]): number[] =>
+  items.flatMap((c, i) => (isPositional(c) ? [i] : []));
+
+/** Gives every pixel and region check an id ("c-1", "c-2", …), keeping ids it already has. */
+export function withIds(items: Check[]): Check[] {
+  const taken = items.map(positionalId).filter((id): id is string => !!id);
+  return items.map((c) => {
+    if (!isPositional(c) || positionalId(c)) return c;
+    const id = uid("c", taken);
+    taken.push(id);
+    return "pixel" in c ? { pixel: { ...c.pixel, id } } : { region: { ...(c as RegionCheck).region, id } };
+  });
+}
+
+/** `rule` clicking where listed check `i` is found, naming that check by a stable id. */
+export function clickFrom(rule: Rule, i: number): Rule {
+  const items = withIds(checkItems(rule.when));
+  const t = rule.do.click.target;
+  const offset = "found" in t ? t.found.offset : { x: 0, y: 0 };
+  return { ...rule, when: { all: items }, do: { click: { target: { found: { offset, from: positionalId(items[i]) } } } } };
 }
 
 /** Colour differences at or below this look like the same colour drifting between frames. */
@@ -211,7 +278,9 @@ export function explainRule(frame: Frame, rule: Rule, profile: RuleProfile): str
       return `screen "${name}" is not showing`;
     }
     case "no-target":
-      return "matched, but the click point is outside the window";
+      return res.found || "fixed" in rule.do.click.target
+        ? "matched, but the click point is outside the window"
+        : "matched, but there is no found position to click: choose a condition under Do";
     case "no-match": {
       const items = checkItems(rule.when);
       if (!items.length) return "no checks yet";
