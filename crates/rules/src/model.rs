@@ -43,9 +43,13 @@ pub enum Check {
         rgb: [u8; 3],
         #[serde(default = "default_tolerance")]
         tolerance: u8,
+        /// Names this check so "click where found" can point at it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
-    /// Somewhere in `rect`, at least `min_pixels` pixels match. The centre of
-    /// the matching pixels becomes the rule's "found" point.
+    /// Somewhere in `rect`, at least `min_pixels` pixels match. The rule's
+    /// "found" point is a matching pixel: the one nearest the centre of the
+    /// biggest touching patch of matches, so it always lands on the colour.
     #[serde(rename_all = "camelCase")]
     Region {
         rect: Rect,
@@ -54,6 +58,9 @@ pub enum Check {
         tolerance: u8,
         #[serde(default = "default_min_pixels")]
         min_pixels: u32,
+        /// Names this check so "click where found" can point at it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     /// Another named screen must be showing.
     Screen { id: String },
@@ -101,10 +108,14 @@ pub enum RuleAction {
 pub enum Target {
     /// Always click this point.
     Fixed(Point),
-    /// Click where a region check found its colour, moved by `offset`.
+    /// Click where a check found its colour, moved by `offset`: the pixel or
+    /// region check whose `id` is `from`, or, when `from` is missing or names
+    /// no such check, the first region check.
     Found {
         #[serde(default = "origin")]
         offset: Point,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
 }
 
@@ -218,7 +229,7 @@ impl RuleProfile {
                 RuleAction::Click {
                     target: Target::Found { .. },
                 } => ensure!(
-                    has_region(&rule.when),
+                    rule.click_source().is_some() || has_region(&rule.when),
                     "rule `{}` clicks the found point but has no region check",
                     rule.id
                 ),
@@ -228,6 +239,32 @@ impl RuleProfile {
             }
         }
         Ok(())
+    }
+}
+
+impl Rule {
+    /// The check a "click where found" rule clicks: the pixel or region check
+    /// named by the target's `from`. `None` means the default, the first
+    /// region check, as when `from` is unset or its check was removed.
+    pub fn click_source(&self) -> Option<&Check> {
+        let RuleAction::Click {
+            target: Target::Found { from: Some(id), .. },
+        } = &self.action
+        else {
+            return None;
+        };
+        positional(&self.when, id)
+    }
+}
+
+/// The pixel or region check called `id`, outside any `not`.
+fn positional<'a>(check: &'a Check, id: &str) -> Option<&'a Check> {
+    match check {
+        Check::Pixel { id: Some(own), .. } | Check::Region { id: Some(own), .. } if own == id => {
+            Some(check)
+        }
+        Check::All(checks) | Check::Any(checks) => checks.iter().find_map(|c| positional(c, id)),
+        _ => None,
     }
 }
 

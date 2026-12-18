@@ -913,8 +913,8 @@ const EXAMPLE: &str = r#"{
   "rules": [
     {"id": "collect", "name": "Collect reward", "enabled": true, "screen": "home",
      "when": {"all": [{"region": {"rect": {"x": 0.6, "y": 0.1, "width": 0.3, "height": 0.1},
-                                  "rgb": [80, 200, 60], "tolerance": 12, "minPixels": 20}}]},
-     "do": {"click": {"target": {"found": {"offset": {"x": 0, "y": 0}}}}},
+                                  "rgb": [80, 200, 60], "tolerance": 12, "minPixels": 20, "id": "gem"}}]},
+     "do": {"click": {"target": {"found": {"offset": {"x": 0, "y": 0}, "from": "gem"}}}},
      "then": {"wait": {"ms": 500}}, "cooldownMs": 2000},
     {"id": "close", "name": "Close popup", "enabled": true,
      "when": {"all": [{"pixel": {"point": {"x": 0.9, "y": 0.1}, "rgb": [255, 255, 255]}}]},

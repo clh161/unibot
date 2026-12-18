@@ -164,6 +164,29 @@ describe("click where found", () => {
       expect(lastSaved().rules[0].do.click.target).toEqual({ found: { offset: { x: 0.1, y: -0.1 } } }),
     );
   });
+
+  it("lets Do pick which condition's position to click, by a stable id", async () => {
+    const pixel = { pixel: { point: { x: 0.5, y: 0.8 }, rgb: RED, tolerance: 10 } };
+    stored.rules[0] = { ...regionRule, when: { all: [...regionRule.when.all, pixel] } } as unknown as RuleProfile["rules"][0];
+    await openEditor();
+    const picker = screen.getByLabelText("Click where this condition is found") as HTMLSelectElement;
+    // Old rules with no choice click the first region.
+    expect(picker.value).toBe("0");
+    expect([...picker.options].map((o) => o.text)).toEqual(["#1 Region #383941", "#2 Pixel (195, 552)"]);
+    expect(document.querySelectorAll(".check")[0].querySelector(".clicks-tag")).not.toBeNull();
+    expect(screen.getByText(/The bot would click \(78, 103\)/)).toBeTruthy();
+
+    fireEvent.change(picker, { target: { value: "1" } });
+    expect(screen.getByText(/The bot would click \(195, 552\)/)).toBeTruthy();
+    expect(document.querySelectorAll(".check")[1].querySelector(".clicks-tag")).not.toBeNull();
+    expect(stage().querySelector(".target.live text")?.textContent).toBe("clicks here");
+    await waitFor(() => {
+      const rule = lastSaved().rules[0];
+      const items = (rule.when as { all: Record<string, { id?: string }>[] }).all;
+      expect(items.map((c) => Object.values(c)[0].id)).toEqual(["c-1", "c-2"]);
+      expect(rule.do.click.target).toEqual({ found: { offset: { x: 0, y: 0 }, from: "c-2" } });
+    });
+  });
 });
 
 describe("region area", () => {
