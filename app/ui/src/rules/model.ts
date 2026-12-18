@@ -92,7 +92,9 @@ export function evaluate(frame: Frame, check: Check, profile: RuleProfile, depth
     const top = Math.floor(rect.y * frame.height);
     const right = Math.min(frame.width, Math.ceil((rect.x + rect.width) * frame.width));
     const bottom = Math.min(frame.height, Math.ceil((rect.y + rect.height) * frame.height));
-    let count = 0, sx = 0, sy = 0;
+    const rw = Math.max(0, right - left), rh = Math.max(0, bottom - top);
+    const mask = new Uint8Array(rw * rh);
+    let count = 0;
     for (let y = top; y < bottom; y++) {
       for (let x = left; x < right; x++) {
         const i = (y * frame.width + x) * 4;
@@ -101,14 +103,15 @@ export function evaluate(frame: Frame, check: Check, profile: RuleProfile, depth
           Math.abs(frame.data[i + 1] - rgb[1]),
           Math.abs(frame.data[i + 2] - rgb[2]),
         );
-        if (d <= tolerance) { count++; sx += x; sy += y; }
+        if (d <= tolerance) { count++; mask[(y - top) * rw + (x - left)] = 1; }
       }
     }
     if (count === 0 || count < Math.max(1, minPixels)) return { passed: false, count };
+    const [ax, ay] = aim(mask, rw, rh)!;
     return {
       passed: true,
       count,
-      found: { x: (sx / count + 0.5) / frame.width, y: (sy / count + 0.5) / frame.height },
+      found: { x: (left + ax + 0.5) / frame.width, y: (top + ay + 0.5) / frame.height },
     };
   }
   if ("screen" in check) {
@@ -132,6 +135,49 @@ export function evaluate(frame: Frame, check: Check, profile: RuleProfile, depth
     return { passed: false };
   }
   return { passed: !evaluate(frame, check.not, profile, depth + 1).passed };
+}
+
+/**
+ * Where to click among the matches of a w×h area (row-major mask): in the
+ * biggest touching patch, the matching pixel nearest that patch's centre, so
+ * the click always lands on the colour. Ties go to what comes first reading
+ * top to bottom. Mirrors `aim` in crates/rules/src/eval.rs.
+ */
+export function aim(mask: ArrayLike<number>, w: number, h: number): [number, number] | null {
+  const label = new Uint32Array(mask.length);
+  let best: number[] | null = null;
+  let next = 0;
+  for (let start = 0; start < mask.length; start++) {
+    if (!mask[start] || label[start]) continue;
+    label[start] = ++next;
+    const stack = [start];
+    const patch: number[] = [];
+    while (stack.length) {
+      const i = stack.pop()!;
+      patch.push(i);
+      const x = i % w, y = (i / w) | 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if ((!dx && !dy) || nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const j = ny * w + nx;
+          if (mask[j] && !label[j]) { label[j] = next; stack.push(j); }
+        }
+      }
+    }
+    if (!best || patch.length > best.length) best = patch;
+  }
+  if (!best) return null;
+  best.sort((a, b) => a - b);
+  let cx = 0, cy = 0;
+  for (const i of best) { cx += i % w; cy += (i / w) | 0; }
+  cx /= best.length; cy /= best.length;
+  let pick = best[0], pickD = Infinity;
+  for (const i of best) {
+    const d = (i % w - cx) ** 2 + (((i / w) | 0) - cy) ** 2;
+    if (d < pickD) { pickD = d; pick = i; }
+  }
+  return [pick % w, (pick / w) | 0];
 }
 
 export interface RuleResult {

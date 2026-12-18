@@ -135,7 +135,7 @@ fn colour_search_gives_bounds_centre_or_nearest() {
     assert!((b.x - 0.1).abs() < 1e-9 && (b.y - 0.2).abs() < 1e-9);
     assert!((b.width - 0.1).abs() < 1e-9 && (b.height - 0.05).abs() < 1e-9);
     let c = found.centre.unwrap();
-    assert!((c.x - 0.15).abs() < 1e-9 && (c.y - 0.225).abs() < 1e-9);
+    assert!((c.x - 0.145).abs() < 1e-9 && (c.y - 0.225).abs() < 1e-9);
 
     let none = find_colour(&frame, [255, 0, 0], 2, None);
     assert_eq!((none.count, none.nearest), (0, Some([250, 10, 10])));

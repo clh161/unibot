@@ -130,12 +130,24 @@ describe("region checks", () => {
     region: { rect: { x: 0, y: 0, width: 1, height: 1 }, rgb: RED, tolerance, minPixels },
   });
 
-  it("counts matching pixels and reports their centre", () => {
+  it("counts matching pixels and aims at a matching pixel in their middle", () => {
     const o = evaluate(f, region(4), profileWith([]));
     expect(o.passed).toBe(true);
     expect(o.count).toBe(4);
-    expect(o.found!.x).toBeCloseTo(0.3);
-    expect(o.found!.y).toBeCloseTo(0.5);
+    expect(o.found).toEqual(at(2, 4));
+  });
+
+  it("aims at the biggest patch, never the gap between two (like the Rust engine)", () => {
+    // Row y=1: 3 px; row y=7: 5 px. The centre of all 8 is on row 4, which has no red.
+    const rows = frameOf(BLUE);
+    for (let x = 2; x < 5; x++) paint(rows, x, 1, RED);
+    for (let x = 2; x < 7; x++) paint(rows, x, 7, RED);
+    expect(evaluate(rows, region(1), profileWith([])).found).toEqual(at(4, 7));
+    // A ring: its centre is not red, so the nearest ring pixel is used.
+    const ring = frameOf(BLUE);
+    for (let i = 1; i < 8; i++) for (const [x, y] of [[i, 1], [i, 7], [1, i], [7, i]]) paint(ring, x, y, RED);
+    const p = evaluate(ring, region(1), profileWith([])).found!;
+    expect(colorAt(ring, p)).toEqual(RED);
   });
 
   it("needs at least minPixels matches", () => {

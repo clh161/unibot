@@ -132,7 +132,9 @@ fn region(
     let Ok((left, top, right, bottom)) = rect.pixels(frame.width(), frame.height()) else {
         return Outcome::FAIL;
     };
-    let (mut count, mut sum_x, mut sum_y) = (0u64, 0u64, 0u64);
+    let (rw, rh) = ((right - left) as usize, (bottom - top) as usize);
+    let mut mask = vec![false; rw * rh];
+    let mut count = 0u64;
     for y in top..bottom {
         for x in left..right {
             let p = frame.get_pixel(x, y).0;
@@ -143,20 +145,84 @@ fn region(
                     .all(|(a, e)| a.abs_diff(e) <= tolerance)
             {
                 count += 1;
-                sum_x += x as u64;
-                sum_y += y as u64;
+                mask[(y - top) as usize * rw + (x - left) as usize] = true;
             }
         }
     }
     if count == 0 || count < min_pixels.max(1) as u64 {
         return Outcome::FAIL;
     }
-    let centre = Point::new(
-        (sum_x as f64 / count as f64 + 0.5) / frame.width() as f64,
-        (sum_y as f64 / count as f64 + 0.5) / frame.height() as f64,
-    );
+    let (ax, ay) = aim(&mask, rw, rh).expect("count > 0");
     Outcome {
         passed: true,
-        found: Some(centre),
+        found: Some(Point::new(
+            (f64::from(left) + ax as f64 + 0.5) / f64::from(frame.width()),
+            (f64::from(top) + ay as f64 + 0.5) / f64::from(frame.height()),
+        )),
     }
+}
+
+/// Where to click among the matching pixels of a `w`×`h` area (row-major
+/// `mask`): in the biggest touching patch of matches, the matching pixel
+/// nearest that patch's centre. Unlike the centre of every match, this always
+/// lands on the colour, even when matches sit in separate rows or buttons.
+/// Ties go to the patch, then the pixel, found first reading top to bottom.
+/// Mirrored by `aim` in app/ui/src/rules/model.ts.
+pub(crate) fn aim(mask: &[bool], w: usize, h: usize) -> Option<(usize, usize)> {
+    let mut label = vec![0u32; mask.len()];
+    let mut best: Option<Vec<usize>> = None;
+    let mut next = 0u32;
+    let mut stack = Vec::new();
+    for start in 0..mask.len() {
+        if !mask[start] || label[start] != 0 {
+            continue;
+        }
+        next += 1;
+        label[start] = next;
+        stack.push(start);
+        let mut patch = Vec::new();
+        while let Some(i) = stack.pop() {
+            patch.push(i);
+            let (x, y) = (i % w, i / w);
+            for (dx, dy) in [
+                (-1, 0),
+                (1, 0),
+                (0, -1),
+                (0, 1),
+                (-1, -1),
+                (1, -1),
+                (-1, 1),
+                (1, 1),
+            ] {
+                let (nx, ny) = (x as isize + dx, y as isize + dy);
+                if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
+                    continue;
+                }
+                let j = ny as usize * w + nx as usize;
+                if mask[j] && label[j] == 0 {
+                    label[j] = next;
+                    stack.push(j);
+                }
+            }
+        }
+        if best.as_ref().is_none_or(|b| patch.len() > b.len()) {
+            best = Some(patch);
+        }
+    }
+    let mut patch = best?;
+    patch.sort_unstable();
+    let n = patch.len() as f64;
+    let cx = patch.iter().map(|&i| (i % w) as f64).sum::<f64>() / n;
+    let cy = patch.iter().map(|&i| (i / w) as f64).sum::<f64>() / n;
+    let mut pick = patch[0];
+    let mut pick_d = f64::INFINITY;
+    for &i in &patch {
+        let (dx, dy) = ((i % w) as f64 - cx, (i / w) as f64 - cy);
+        let d = dx * dx + dy * dy;
+        if d < pick_d {
+            pick_d = d;
+            pick = i;
+        }
+    }
+    Some((pick % w, pick / w))
 }

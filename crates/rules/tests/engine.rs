@@ -102,15 +102,15 @@ fn region_search_clicks_where_colour_was_found() {
     let mut img = frame();
     paint(&mut img, 60, 140, 4, 4, GREEN); // 16 pixels: below minPixels
     assert!(decide(&mut engine, &img, 0).is_none());
-    paint(&mut img, 60, 140, 10, 10, GREEN);
+    paint(&mut img, 60, 140, 11, 11, GREEN);
     let action = decide(&mut engine, &img, 0).unwrap();
     assert!(
-        (action.target.x - (0.65 + 0.05)).abs() < 1e-9,
+        (action.target.x - (0.655 + 0.05)).abs() < 1e-9,
         "{:?}",
         action.target
     );
     assert!(
-        (action.target.y - (145.0 / 200.0 + 0.01)).abs() < 1e-9,
+        (action.target.y - (145.5 / 200.0 + 0.01)).abs() < 1e-9,
         "{:?}",
         action.target
     );
@@ -229,9 +229,9 @@ fn two_checks(from: &str) -> String {
 #[test]
 fn click_where_found_uses_the_chosen_check() {
     let mut img = frame();
-    paint(&mut img, 60, 140, 10, 10, GREEN);
+    paint(&mut img, 60, 140, 11, 11, GREEN);
     paint(&mut img, 5, 15, 10, 10, GOLD);
-    let region = Point::new(0.65, 145.0 / 200.0);
+    let region = Point::new(0.655, 145.5 / 200.0);
     let pixel = Point::new(0.105, 0.105);
     for (from, want) in [
         ("", region),                    // old profiles: the first region
@@ -263,4 +263,38 @@ fn click_where_found_may_point_at_a_pixel_without_any_region() {
     );
     // Pointing at a check that does not exist still needs a region.
     assert!(RuleProfile::from_json(&json.replace(r#""from": "p""#, r#""from": "q""#)).is_err());
+}
+
+#[test]
+fn region_clicks_on_the_colour_not_between_two_patches() {
+    // Two green rows with a gap: the centre of all matches falls in the gap.
+    let json = r#"{ "name": "rows", "rules": [ { "id": "a", "name": "A",
+        "when": { "region": { "rect": { "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 },
+                              "rgb": [30, 240, 90], "minPixels": 1 } },
+        "do": { "click": { "target": { "found": {} } } } } ] }"#;
+    let mut img = frame();
+    paint(&mut img, 40, 20, 21, 9, GREEN); // row 1: 189 px
+    paint(&mut img, 40, 100, 21, 11, GREEN); // row 3: 231 px, the biggest
+    let action = decide(&mut engine(json), &img, 0).unwrap();
+    assert_eq!(
+        (action.target.x, action.target.y),
+        (50.5 / 100.0, 105.5 / 200.0),
+        "the middle of the biggest row"
+    );
+    let px = img.get_pixel(
+        (action.target.x * 100.0) as u32,
+        (action.target.y * 200.0) as u32,
+    );
+    assert_eq!(px.0[..3], GREEN, "always on the colour");
+
+    // A ring: its centre is not the colour, so the nearest ring pixel wins.
+    let mut img = frame();
+    paint(&mut img, 40, 90, 21, 21, GREEN);
+    paint(&mut img, 43, 93, 15, 15, [20, 20, 30]);
+    let action = decide(&mut engine(json), &img, 0).unwrap();
+    let px = img.get_pixel(
+        (action.target.x * 100.0) as u32,
+        (action.target.y * 200.0) as u32,
+    );
+    assert_eq!(px.0[..3], GREEN, "{:?}", action.target);
 }

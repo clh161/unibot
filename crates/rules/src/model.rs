@@ -47,8 +47,9 @@ pub enum Check {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
-    /// Somewhere in `rect`, at least `min_pixels` pixels match. The centre of
-    /// the matching pixels becomes the rule's "found" point.
+    /// Somewhere in `rect`, at least `min_pixels` pixels match. The rule's
+    /// "found" point is a matching pixel: the one nearest the centre of the
+    /// biggest touching patch of matches, so it always lands on the colour.
     #[serde(rename_all = "camelCase")]
     Region {
         rect: Rect,

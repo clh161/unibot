@@ -198,7 +198,8 @@ pub struct ColourSearch {
     pub count: u64,
     /// The smallest area holding every match, as window fractions.
     pub bounds: Option<Rect>,
-    /// The centre of the matches: where a region check would click.
+    /// Where a region check would click: in the biggest touching patch of
+    /// matches, the matching pixel nearest its centre.
     pub centre: Option<Point>,
     /// The colour closest to the one searched for, when nothing matched.
     pub nearest: Option<[u8; 3]>,
@@ -216,7 +217,9 @@ pub fn find_colour(
     let Ok((left, top, right, bottom)) = rect.pixels(frame.width(), frame.height()) else {
         return ColourSearch::default();
     };
-    let (mut count, mut sum_x, mut sum_y) = (0u64, 0u64, 0u64);
+    let rw = (right - left) as usize;
+    let mut mask = vec![false; rw * (bottom - top) as usize];
+    let mut count = 0u64;
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
     let mut nearest: Option<([u8; 3], u8)> = None;
     for y in top..bottom {
@@ -229,8 +232,7 @@ pub fn find_colour(
             let d = off(seen, rgb);
             if d <= tolerance {
                 count += 1;
-                sum_x += u64::from(x);
-                sum_y += u64::from(y);
+                mask[(y - top) as usize * rw + (x - left) as usize] = true;
                 min_x = min_x.min(x);
                 min_y = min_y.min(y);
                 max_x = max_x.max(x);
@@ -255,10 +257,12 @@ pub fn find_colour(
             f64::from(max_x + 1 - min_x) / w,
             f64::from(max_y + 1 - min_y) / h,
         )),
-        centre: Some(Point::new(
-            (sum_x as f64 / count as f64 + 0.5) / w,
-            (sum_y as f64 / count as f64 + 0.5) / h,
-        )),
+        centre: crate::eval::aim(&mask, rw, (bottom - top) as usize).map(|(x, y)| {
+            Point::new(
+                (f64::from(left) + x as f64 + 0.5) / w,
+                (f64::from(top) + y as f64 + 0.5) / h,
+            )
+        }),
         nearest: None,
     }
 }
