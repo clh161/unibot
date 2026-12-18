@@ -281,16 +281,29 @@ describe("app identity", () => {
 });
 
 describe("connect AI", () => {
-  it("shows the Claude Code line and adds Claude Desktop on the second click", async () => {
-    localStorage.removeItem("unibot.ai.desktop");
+  it("shows copy-only steps for each AI client and never offers to edit them", async () => {
+    localStorage.removeItem("unibot.ai.client");
     await openApp();
     fireEvent.click(screen.getByRole("button", { name: "Connect AI" }));
-    expect(await screen.findByText(/claude mcp add --scope user unibot -- .* mcp/)).toBeTruthy();
-    expect(screen.getByText(/It cannot click/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Add to Claude Desktop" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Click again/ }));
-    expect(await screen.findByText(/Restart Claude Desktop/)).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "Connect AI" });
+    expect(within(dialog).getByText(/It cannot click/)).toBeTruthy();
+    // Claude Desktop is already set up in the preview, so it opens first.
+    expect(within(dialog).getByRole("radio", { name: /Claude Desktop/ }).getAttribute("aria-checked")).toBe("true");
+    expect(within(dialog).getByText(/already set up/)).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: /Add to/ })).toBeNull();
+    expect(within(dialog).queryByText(/let Unibot add/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Codex CLI" }));
+    expect(within(dialog).getByText(/codex mcp add unibot -- .* mcp/)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Copy command" })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Zed" }));
+    expect(within(dialog).getByText(/"context_servers"/, { selector: "pre" })).toBeTruthy();
+    expect(within(dialog).getByText(/zed\/settings\.json/)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Copy JSON" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog", { name: "Connect AI" })).toBeNull();
+    // The last client picked opens first next time.
+    fireEvent.click(screen.getByRole("button", { name: "Connect AI" }));
+    const again = await screen.findByRole("dialog", { name: "Connect AI" });
+    expect(within(again).getByRole("radio", { name: "Zed" }).getAttribute("aria-checked")).toBe("true");
   });
 });
