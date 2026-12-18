@@ -72,16 +72,57 @@ pub fn rules_session(
     }
     let mut desktop = Desktop::default();
     let mut gate = action_gate();
-    watch_loop(args, id, &mut game, &mut desktop, &mut gate, control)
+    // A window the user picked by id stays pinned; otherwise follow the app
+    // when it is reopened and its window gets a new id.
+    watch_loop(
+        args,
+        id,
+        &mut game,
+        &mut desktop,
+        &mut gate,
+        control,
+        |current| {
+            if args.window.is_some() {
+                return Ok(None);
+            }
+            let windows = Desktop::windows()?;
+            let listed: Vec<_> = windows.iter().map(|w| (w.id, w.app.as_str())).collect();
+            let Some(next) = reopened_window(current, &listed, app) else {
+                return Ok(None);
+            };
+            if args.live {
+                ensure_live_allowed(next, app)?;
+            }
+            Ok(Some(next))
+        },
+    )
+}
+
+/// When window `current` is gone and `app` now has exactly one window, that
+/// window: the game was quit and reopened, so it has a new id.
+fn reopened_window(current: u32, windows: &[(u32, &str)], app: &str) -> Option<u32> {
+    if windows.iter().any(|(id, _)| *id == current) {
+        return None;
+    }
+    match windows
+        .iter()
+        .filter(|(_, owner)| owner.eq_ignore_ascii_case(app))
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [(id, _)] => Some(*id),
+        _ => None,
+    }
 }
 
 fn watch_loop(
     args: &WatchArgs,
-    id: u32,
+    mut id: u32,
     game: &mut impl GameModule,
     desktop: &mut Desktop,
     gate: &mut ActionGate,
     control: &RunControl,
+    reopened: impl Fn(u32) -> Result<Option<u32>>,
 ) -> Result<()> {
     let stop = control.stop_flag();
     let start = Instant::now();
@@ -168,9 +209,18 @@ fn watch_loop(
                     gate.reset();
                     continue;
                 }
-                failures = failures.saturating_add(1);
                 gate.reset();
                 game.interrupted();
+                // The game was quit and reopened: carry on with its new window.
+                if let Ok(Some(next)) = unibot_platform::autoreleasepool(|| reopened(id)) {
+                    control.log_info(&format!(
+                        "The game was reopened; following its new window ({id} → {next})"
+                    ));
+                    print_json(&json!({"event": "window_changed", "from": id, "to": next}))?;
+                    id = next;
+                    continue;
+                }
+                failures = failures.saturating_add(1);
                 control.activity(frame, &format!("Waiting: {error:#}"));
                 control.log_error(&format!("{error:#}"));
                 print_json(
@@ -262,6 +312,24 @@ fn evaluate(
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn follows_the_app_to_its_new_window_only_when_the_old_one_is_gone() {
+        let game = "HordeRush";
+        // Still open: keep it.
+        assert_eq!(
+            reopened_window(8114, &[(8114, game), (5, "Chrome")], game),
+            None
+        );
+        // Reopened with a new id.
+        assert_eq!(
+            reopened_window(8114, &[(10803, "hordeRush"), (5, "Chrome")], game),
+            Some(10803)
+        );
+        // Not open again yet, or two windows to choose from: wait.
+        assert_eq!(reopened_window(8114, &[(5, "Chrome")], game), None);
+        assert_eq!(reopened_window(8114, &[(1, game), (2, game)], game), None);
+    }
 
     #[test]
     fn quick_pause_resume_discards_two_frame_click_authorization() {
