@@ -87,7 +87,7 @@ On Windows every `…/Unibot` path is under `%APPDATA%\Unibot`. Set `UNIBOT_DATA
 
 ## AI rule editing 🤖
 
-`unibot mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so Claude (or another MCP client) can write and test rules with you. The easy way to connect: press the ✳ **Connect AI** button in the panel's header. It shows the exact command for this copy of Unibot and can add Unibot to Claude Desktop for you.
+`unibot mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so Claude (or another MCP client) can write and test rules with you. The easy way to connect: press the ✳ **Connect AI** button in the panel's header and pick your client: Claude Code, Claude Desktop, Codex CLI, Gemini CLI, VS Code (Copilot), Grok Build (Cursor), Devin Desktop (Windsurf), Cline, Zed, LM Studio, or any other MCP client. It shows the command or JSON for this copy of Unibot, ready to copy. Unibot never edits your AI client's settings for you.
 
 By hand, with the path to your Unibot executable (for a source build, `target/debug/Unibot Dev.app/Contents/MacOS/unibot` on a Mac):
 
@@ -96,8 +96,15 @@ By hand, with the path to your Unibot executable (for a source build, `target/de
 claude mcp add --scope user unibot -- /path/to/unibot mcp
 ```
 
+```sh
+# Codex CLI / Gemini CLI
+codex mcp add unibot -- /path/to/unibot mcp
+gemini mcp add --scope user unibot /path/to/unibot mcp
+```
+
 ```jsonc
-// Claude Desktop: claude_desktop_config.json, then restart Claude Desktop
+// Most other clients (Claude Desktop, Cursor, Windsurf, Cline, LM Studio): their mcp.json,
+// then restart the client. VS Code uses "servers" and Zed uses "context_servers" instead.
 { "mcpServers": { "unibot": { "command": "/path/to/unibot", "args": ["mcp"] } } }
 ```
 

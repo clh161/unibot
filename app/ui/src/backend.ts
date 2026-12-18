@@ -85,11 +85,22 @@ export const isStale = (error: unknown) => String(error).includes("stale:");
 /** How to start `unibot mcp` from an AI client. */
 export interface AiSetup {
   command: string;
-  /** One terminal line that adds Unibot to Claude Code. */
-  claudeCode: string;
-  desktopConfig: string;
-  desktopEntry: string;
-  desktopConnected: boolean;
+  clients: AiClient[];
+}
+
+/** One MCP client and how to point it at Unibot. Unibot never edits it. */
+export interface AiClient {
+  id: string;
+  name: string;
+  /** "terminal": run `text`; "file": paste `text` into `path`. */
+  kind: "terminal" | "file";
+  text: string;
+  path: string | null;
+  hint: string;
+  /** Its settings already start this Unibot. */
+  added: boolean;
+  /** It seems to be installed. */
+  found: boolean;
 }
 
 export interface Backend {
@@ -127,7 +138,6 @@ export interface Backend {
   /** How to connect Claude Code or Claude Desktop. */
   aiSetup(): Promise<AiSetup>;
   /** Adds Unibot to Claude Desktop's config file. */
-  connectClaudeDesktop(): Promise<AiSetup>;
 }
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -153,7 +163,6 @@ const tauriBackend: Backend = {
   captureSnapshot: (key) => invoke<SnapshotInfo>("snapshot_capture", { key }),
   deleteSnapshot: (key, id) => invoke("snapshot_delete", { key, id }),
   aiSetup: () => invoke<AiSetup>("ai_setup"),
-  connectClaudeDesktop: () => invoke<AiSetup>("ai_connect_desktop"),
 };
 
 /** The browser preview's stand-in for the store's revision hash. */
@@ -389,24 +398,52 @@ export function mockBackend(): Backend {
       captures[key] = (captures[key] ?? []).filter((s) => s.id !== id);
     },
     async aiSetup() {
-      return aiSetup(localStorage.getItem("unibot.ai.desktop") === "1");
-    },
-    async connectClaudeDesktop() {
-      localStorage.setItem("unibot.ai.desktop", "1");
-      return aiSetup(true);
+      return aiSetup();
     },
   };
 }
 
 /** The browser preview's stand-in for the app's Connect AI details. */
-function aiSetup(connected: boolean): AiSetup {
+function aiSetup(): AiSetup {
   const command = "/Applications/Unibot.app/Contents/MacOS/unibot";
+  const entry = { command, args: ["mcp"] };
+  const block = (key: string, value: object) => JSON.stringify({ [key]: { unibot: value } }, null, 2);
+  const support = "~/Library/Application Support";
+  const file = (id: string, name: string, path: string, key = "mcpServers", value: object = entry): AiClient => ({
+    id,
+    name,
+    kind: "file",
+    text: block(key, value),
+    path,
+    hint: `Paste the "unibot" entry into "${key}", then restart ${name}.`,
+    added: false,
+    found: false,
+  });
+  const terminal = (id: string, name: string, text: string): AiClient => ({
+    id,
+    name,
+    kind: "terminal",
+    text,
+    path: null,
+    hint: "Run this once in a terminal.",
+    added: false,
+    found: false,
+  });
   return {
     command,
-    claudeCode: `claude mcp add --scope user unibot -- ${command} mcp`,
-    desktopConfig: "~/Library/Application Support/Claude/claude_desktop_config.json",
-    desktopEntry: JSON.stringify({ unibot: { command, args: ["mcp"] } }, null, 2),
-    desktopConnected: connected,
+    clients: [
+      { ...terminal("claude-code", "Claude Code", `claude mcp add --scope user unibot -- ${command} mcp`), found: true },
+      { ...file("claude-desktop", "Claude Desktop", `${support}/Claude/claude_desktop_config.json`), added: true, found: true },
+      terminal("codex", "Codex CLI", `codex mcp add unibot -- ${command} mcp`),
+      terminal("gemini", "Gemini CLI", `gemini mcp add --scope user unibot ${command} mcp`),
+      { ...file("vscode", "VS Code", `${support}/Code/User/mcp.json`, "servers", { type: "stdio", ...entry }), found: true },
+      file("cursor", "Grok Build (Cursor)", "~/.cursor/mcp.json"),
+      file("devin", "Devin Desktop (Windsurf)", "~/.config/devin/mcp_config.json"),
+      file("cline", "Cline", `${support}/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json`),
+      file("zed", "Zed", "~/.config/zed/settings.json", "context_servers"),
+      file("lm-studio", "LM Studio", "~/.lmstudio/mcp.json"),
+      { ...file("other", "Other", ""), path: null, hint: "Most MCP clients take this JSON. Unibot is a local (stdio) server." },
+    ],
   };
 }
 
