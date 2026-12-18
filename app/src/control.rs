@@ -179,6 +179,10 @@ impl RunControl {
             .preview(rule, point, now, wall_ms());
     }
 
+    pub fn log_info(&self, text: &str) {
+        self.log.lock().unwrap().note(text, wall_ms());
+    }
+
     pub fn log_error(&self, text: &str) {
         self.log.lock().unwrap().error(text, wall_ms());
     }

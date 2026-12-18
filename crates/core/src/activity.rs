@@ -117,6 +117,13 @@ impl ActivityLog {
         }
     }
 
+    /// Something worth knowing that is not an error, such as the game's
+    /// window being found again after it was reopened.
+    pub fn note(&mut self, text: &str, at_ms: u64) {
+        self.last_repeat = None;
+        self.push(EventKind::Info, text.into(), at_ms);
+    }
+
     /// An error, logged once until something else happens.
     pub fn error(&mut self, text: &str, at_ms: u64) {
         if self.last_repeat.as_deref() != Some(text) {
