@@ -12,6 +12,10 @@ async function openApp(query = "") {
   await waitFor(() => expect(document.querySelector(".dropdown-trigger")).not.toBeNull());
 }
 
+/** A header button's tooltip text, without its hotkey. */
+const tipText = (button: HTMLElement) =>
+  button.closest(".tip-wrap")!.querySelector(".tip")!.firstChild!.textContent;
+
 const trigger = () => document.querySelector<HTMLButtonElement>(".dropdown-trigger")!;
 const currentProfile = () => trigger().querySelector(".dropdown-label")!.textContent;
 
@@ -132,7 +136,7 @@ describe("profiles", () => {
     expect(currentProfile()).toBe("No profile");
     await waitFor(() => expect((screen.getByRole("button", { name: /Run/ }) as HTMLButtonElement).disabled).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: "Rules" }));
-    expect(screen.getByText(/Make a profile first/)).toBeTruthy();
+    expect(screen.getByText(/Make a profile first:/)).toBeTruthy();
   });
 
   it("reopens on the tab that was open last time", async () => {
@@ -144,12 +148,12 @@ describe("profiles", () => {
     vi.resetModules();
     const { default: App } = await import("./App");
     render(<App />);
-    await waitFor(() => expect(screen.getByText(/Make a profile first/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Make a profile first:/)).toBeTruthy());
 
     fireEvent.click(screen.getByRole("button", { name: "Control" }));
     cleanup();
     await openApp("?empty");
-    expect(screen.queryByText(/Make a profile first/)).toBeNull();
+    expect(screen.queryByText(/Make a profile first:/)).toBeNull();
   });
 
   it("runs and pauses from the header", async () => {
@@ -162,7 +166,7 @@ describe("profiles", () => {
     fireEvent.click(run());
     await waitFor(() => expect(pause().disabled).toBe(false));
     expect(run().disabled).toBe(true);
-    expect(run().title).toBe("Running");
+    expect(tipText(run())).toBe("Running");
 
     fireEvent.click(pause());
     await waitFor(() => expect(run().disabled).toBe(false));
@@ -171,10 +175,10 @@ describe("profiles", () => {
   it("keeps Run and Pause in the header on the Rules tab", async () => {
     await openApp("?empty");
     fireEvent.click(screen.getByRole("button", { name: "Rules" }));
-    expect(screen.getByText(/Make a profile first/)).toBeTruthy();
+    expect(screen.getByText(/Make a profile first:/)).toBeTruthy();
     const run = screen.getByRole("button", { name: "Run" }) as HTMLButtonElement;
     expect(run.disabled).toBe(true);
-    expect(run.title).toBe("Make a profile first");
+    expect(tipText(run)).toBe("Make a profile first");
     expect((screen.getByRole("button", { name: "Pause" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
