@@ -1150,8 +1150,11 @@ function AreaField({ i, rect, onChange }: { i: number; rect: Rect; onChange: (r:
 
 /** Colour row: pick from the snapshot or type a hex value. */
 function ColorField({ i, rgb, picking, onPick, onChange }: { i: number; rgb: RGB; picking: boolean; onPick: () => void; onChange: (rgb: RGB) => void }) {
-  const [text, setText] = useState(hex(rgb));
-  useEffect(() => setText(hex(rgb)), [rgb]);
+  const value = hex(rgb);
+  const [text, setText] = useState(value);
+  // Keyed on the hex string, not the array: a re-render with an equal colour
+  // (a new array from a reload or save) must not wipe what is being typed.
+  useEffect(() => setText(value), [value]);
   const bad = parseHex(text) === null;
   return (
     <div className="color-field" onClick={(e) => e.stopPropagation()}>
@@ -1169,7 +1172,7 @@ function ColorField({ i, rgb, picking, onPick, onChange }: { i: number; rgb: RGB
           const next = parseHex(e.target.value);
           if (next) onChange(next);
         }}
-        onBlur={() => setText(hex(rgb))}
+        onBlur={() => setText(value)}
       />
     </div>
   );
