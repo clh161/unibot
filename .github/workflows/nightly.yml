@@ -32,12 +32,12 @@ jobs:
     name: Build Unibot.app (macOS)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Bundle the app and disk image
@@ -64,7 +64,7 @@ jobs:
           cp target/release/bundle/dmg/*.dmg out/Unibot-nightly-arm64.dmg
           ditto -c -k --keepParent "$app" out/Unibot-nightly-arm64.app.zip
           ls -l out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: unibot-nightly-macos
           path: out/
@@ -78,12 +78,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Bundle the installers
@@ -105,7 +105,7 @@ jobs:
           # Starts the release build once (missing DLLs or a bad manifest fail here).
           ./out/Unibot-nightly-x64-portable.exe doctor
           ls -l out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: unibot-nightly-windows
           path: out/
@@ -127,12 +127,12 @@ jobs:
       group: nightly-publish
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: .github/nightly-notes.md
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: unibot-nightly-*
           merge-multiple: true
