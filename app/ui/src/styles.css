@@ -328,3 +328,18 @@ kbd {
   .ai-code { background: rgba(15, 23, 42, 0.06); }
 }
 .ai-done { color: var(--green, #22c55e); }
+
+/* Hotkey dialog */
+.hotkey-btn.warn { color: var(--amber); }
+.hotkey-box {
+  display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; gap: 2px 12px; align-items: center;
+  padding: 12px 14px; border-radius: 12px; text-align: left; cursor: pointer; font: inherit; color: var(--text);
+  background: var(--card); border: 1px solid var(--card-border);
+}
+.hotkey-box:hover:not(:disabled) { background: var(--card-hover); }
+.hotkey-box.recording { border-color: var(--accent); outline: 2px solid rgba(56, 189, 248, 0.35); }
+.hotkey-label { font-size: 13px; font-weight: 600; }
+.hotkey-keys { grid-row: span 2; font-family: var(--mono); font-size: 16px; font-weight: 600; letter-spacing: 0.04em; }
+.hotkey-box.recording .hotkey-keys { font-family: inherit; font-size: 13px; color: var(--accent); letter-spacing: 0; }
+.hotkey-box.off .hotkey-keys { color: var(--faint); }
+.hotkey-action { font-size: 11.5px; color: var(--faint); }
