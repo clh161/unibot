@@ -374,6 +374,9 @@ export const uid = (prefix: string, taken: string[]) => {
 
 export const round4 = (v: number) => Math.round(v * 10000) / 10000;
 
+/** What a new rule does after it clicks, and what picking "Wait" starts from. */
+export const DEFAULT_WAIT_MS = 100;
+
 export function newRule(profile: RuleProfile): Rule {
   return {
     id: uid("rule", profile.rules.map((r) => r.id)),
@@ -382,7 +385,7 @@ export function newRule(profile: RuleProfile): Rule {
     screen: null,
     when: { all: [] },
     do: { click: { target: { fixed: { x: 0.5, y: 0.5 } } } },
-    then: { wait: { ms: 0 } },
+    then: { wait: { ms: DEFAULT_WAIT_MS } },
     cooldownMs: 0,
   };
 }
