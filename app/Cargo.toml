@@ -25,6 +25,7 @@ unibot-platform = { path = "../crates/platform" }
 # custom-protocol serves the embedded app/ui/dist in every build; without it
 # debug builds (cargo run, RustRover) would load a dev server and show a blank window.
 tauri = { version = "2.13", features = ["custom-protocol", "image-png"] }
+tauri-plugin-global-shortcut = "2"
 tauri-plugin-window-state = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]

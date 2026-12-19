@@ -7,6 +7,7 @@ mod connect_ai;
 mod control;
 mod custom;
 mod gui;
+mod hotkey;
 mod identity;
 mod link;
 mod report;

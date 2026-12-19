@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { backend, isMock, type ActivityEvent, type AiClient, type AiSetup, type PanelView, type Permission, type Profile } from "./backend";
+import { backend, isMock, type ActivityEvent, type AiClient, type AiSetup, type Hotkey, type PanelView, type Permission, type Profile } from "./backend";
+import { formatHotkey, HotkeyDialog } from "./Hotkey";
 import RulesView from "./rules/RulesView";
 
 type Tab = "control" | "rules";
@@ -598,14 +599,15 @@ function PermissionCard({
 }
 
 /** Run and Pause as icon buttons in the header, so both tabs can use them. */
-function RunButtons({ view, onRun, onPause }: { view: PanelView; onRun: () => void; onPause: () => void }) {
+function RunButtons({ view, hotkey, onRun, onPause }: { view: PanelView; hotkey: string; onRun: () => void; onPause: () => void }) {
   const blocked = missingPermissions(view).length > 0;
+  const keys = hotkey ? ` (${formatHotkey(hotkey)})` : "";
   const runHint = blocked
     ? "Allow the missing permission on the Control tab first"
     : view.state === "running"
       ? "Running"
       : view.canRun
-        ? "Run"
+        ? `Run${keys}`
         : view.profiles.length
           ? "Cannot run right now"
           : "Make a profile first";
@@ -614,7 +616,7 @@ function RunButtons({ view, onRun, onPause }: { view: PanelView; onRun: () => vo
       <button className="icon-btn icon-run" aria-label="Run" title={runHint} disabled={!view.canRun || blocked} onClick={onRun}>
         <PlayIcon />
       </button>
-      <button className="icon-btn icon-pause" aria-label="Pause" title={view.canPause ? "Pause" : "Not running"} disabled={!view.canPause} onClick={onPause}>
+      <button className="icon-btn icon-pause" aria-label="Pause" title={view.canPause ? `Pause${keys}` : "Not running"} disabled={!view.canPause} onClick={onPause}>
         <PauseIcon />
       </button>
     </div>
@@ -626,6 +628,11 @@ export default function App() {
   const [tab, setTab] = useState<Tab>(() => (new URLSearchParams(location.search).has("rules") ? "rules" : "control"));
   const [dialog, setDialog] = useState<{ edit?: Profile } | null>(null);
   const [connectAi, setConnectAi] = useState(false);
+  const [hotkey, setHotkey] = useState<Hotkey | null>(null);
+  const [hotkeyOpen, setHotkeyOpen] = useState(false);
+  useEffect(() => {
+    backend.hotkey().then(setHotkey).catch(() => {});
+  }, []);
   const picked = useRef(false);
   const pickTab = (t: Tab) => {
     picked.current = true;
@@ -681,7 +688,15 @@ export default function App() {
           <button className="icon-btn ai-btn" title="Connect AI: let Claude write and test rules" aria-label="Connect AI" onClick={() => setConnectAi(true)}>
             <SparkIcon />
           </button>
-          <RunButtons view={view} onRun={() => act(() => backend.run())} onPause={() => act(() => backend.pause())} />
+          <button
+            className={"icon-btn hotkey-btn" + (hotkey?.error ? " warn" : "")}
+            title={hotkey?.error ?? (hotkey?.shortcut ? `Hotkey: ${formatHotkey(hotkey.shortcut)} runs or pauses from any app` : "Set a Run / Pause hotkey")}
+            aria-label="Hotkey"
+            onClick={() => setHotkeyOpen(true)}
+          >
+            <KeyboardIcon />
+          </button>
+          <RunButtons view={view} hotkey={hotkey?.error ? "" : (hotkey?.shortcut ?? "")} onRun={() => act(() => backend.run())} onPause={() => act(() => backend.pause())} />
           <span className={"mode " + (view.preview ? "mode-preview" : "mode-live")} title={view.preview ? "Preview: no clicks are sent" : undefined}>
             {view.preview ? <>Preview<span className="mode-more"> · no clicks</span></> : "Live"}
           </span>
@@ -689,6 +704,7 @@ export default function App() {
       </header>
 
       {connectAi && <ConnectAiDialog onClose={() => setConnectAi(false)} />}
+      {hotkeyOpen && <HotkeyDialog onClose={() => setHotkeyOpen(false)} onChange={setHotkey} />}
       {tab === "rules" ? (
         view.profiles.length ? (
           <RulesView key={view.profile} owner={view.profiles.find((p) => p.key === view.profile) ?? view.profiles[0]} />
@@ -748,6 +764,7 @@ const PauseIcon = () => (<svg {...svg}><rect x="6" y="4.5" width="4" height="15"
 const LockIcon = () => (<svg {...svg} width={12} height={12}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>);
 const ClockIcon = () => (<svg {...svg} width={13} height={13}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>);
 const BotIcon = () => (<svg {...svg} width={18} height={18}><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 4v4M9 14h.01M15 14h.01" /></svg>);
+const KeyboardIcon = () => (<svg {...svg} width={16} height={16}><rect x="2.5" y="6" width="19" height="12" rx="2" /><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8 14h8" /></svg>);
 const SparkIcon = () => (<svg {...svg} width={16} height={16}><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18" /></svg>);
 const PencilIcon = () => (<svg {...svg} width={13} height={13}><path d="M4 20h4L19 9l-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></svg>);
 const ProfileIcon = ({ profile }: { profile: Profile }) =>

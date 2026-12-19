@@ -42,6 +42,9 @@ pub struct PanelSettings {
     /// The shortest time between two screen checks while a profile runs, in
     /// milliseconds. A floor so the loop cannot use a whole CPU core.
     pub min_loop_interval_ms: Option<u64>,
+    /// The system-wide shortcut that runs or pauses the bot, such as
+    /// "F16" or "Alt+Shift+Space". Absent means the default; empty means off.
+    pub run_hotkey: Option<String>,
 }
 
 /// The profile to open on launch: the one asked for on the command line,
