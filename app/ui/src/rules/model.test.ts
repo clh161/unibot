@@ -368,7 +368,7 @@ describe("editing helpers", () => {
     expect(r.id).toBe("rule-2");
     expect(r).toMatchObject({ enabled: true, screen: null, when: { all: [] }, cooldownMs: 0 });
     expect(r.do.click.target).toEqual({ fixed: { x: 0.5, y: 0.5 } });
-    expect(r.then).toEqual({ wait: { ms: 0 } });
+    expect(r.then).toEqual({ wait: { ms: 100 } });
     expect(evaluateRule(frameOf(BLUE), r, p).status).toBe("no-match");
   });
 
