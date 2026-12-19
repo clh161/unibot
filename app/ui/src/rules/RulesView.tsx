@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { backend, isMock, isStale, type Profile } from "../backend";
 import {
-  checkItems, clickChoices, clickFrom, clickIndex, withIds, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, parseHex, reshapeRect, withColor, withRect, round4, uid, ruleVerdict, screenVerdict,
+  checkItems, clickChoices, clickFrom, clickIndex, withIds, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, DEFAULT_WAIT_MS, parseHex, reshapeRect, withColor, withRect, round4, uid, ruleVerdict, screenVerdict,
   type After, type Check, type Handle, type Rect, type Frame, type Outcome, type Pt, type RGB, type Rule, type RuleProfile, type RuleResult,
 } from "./model";
 import { SNAP_H, SNAP_W, blankSnapshot, decodeSnapshot, sampleSnapshots, type Snapshot } from "./snapshots";
@@ -37,7 +37,7 @@ function useArm() {
 }
 
 /** Game colours drift a little between frames; exact matches miss too often. */
-const DEFAULT_TOLERANCE = 10;
+const DEFAULT_TOLERANCE = 0;
 
 /** The current snapshot's window size in points, for X/Y shown in the editor. */
 const SizeCtx = createContext({ w: SNAP_W, h: SNAP_H });
@@ -1319,7 +1319,7 @@ function RuleEditor(props: {
             onChange={(e) => {
               const k = e.target.value;
               if (k === "nothing") setThen("nothing");
-              else if (k === "wait") setThen({ wait: { ms: 0 } });
+              else if (k === "wait") setThen({ wait: { ms: DEFAULT_WAIT_MS } });
               else setThen({ waitUntil: { check: { screen: { id: profile.screens[0]?.id ?? "" } }, timeoutMs: 3000 } });
             }}
           >
