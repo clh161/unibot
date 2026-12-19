@@ -15,7 +15,7 @@ unibot-rules = { path = "../rules" }
 rmcp = { version = "3.15", features = ["server", "transport-io", "macros"] }
 schemars.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "io-std"] }
-base64 = "0.22"
+base64 = "0.23"
 interprocess = "2.4"
 
 [dev-dependencies]

@@ -18,7 +18,7 @@ ctrlc = { version = "3", features = ["termination"] }
 unibot-core.workspace = true
 unibot-rules = { path = "../crates/rules" }
 unibot-mcp = { path = "../crates/mcp" }
-base64 = "0.22"
+base64 = "0.23"
 unibot-platform = { path = "../crates/platform" }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
