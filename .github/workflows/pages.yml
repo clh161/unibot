@@ -1,0 +1,70 @@
+name: Website
+
+# Publishes the landing page in site/ to GitHub Pages
+# (https://clh161.github.io/unibot/). Pull requests only build it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - docs/demo.gif
+      - .github/workflows/pages.yml
+  pull_request:
+    paths:
+      - site/**
+      - docs/demo.gif
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Assemble the site
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          cp -R site/. _site/
+          # One copy of the demo in the repo; the README uses it too.
+          cp docs/demo.gif _site/demo.gif
+          # Fail on a broken local link or image.
+          for ref in $(grep -oE '(src|href)="[^"#:]+"' _site/index.html | sed -E 's/.*="([^"]+)"/\1/' | sort -u); do
+            [ "$ref" = "./" ] && continue
+            test -e "_site/$ref" || { echo "Missing $ref"; exit 1; }
+          done
+          ls -l _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: >
+      github.repository == 'clh161/unibot' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages-deploy
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

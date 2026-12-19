@@ -1,5 +1,7 @@
 # 🦀 Unibot
 
+🌐 **[clh161.github.io/unibot](https://clh161.github.io/unibot/)**
+
 Unibot clicks app windows on macOS and Windows for you, following **colour rules you build in a control panel**, with no code. It works with any app that has a window, and is made for idle and clicker games.
 
 - 🎨 **No-code rules**: pick colours from screenshots of the window, say where to click, and test every rule on every saved snapshot before running.
