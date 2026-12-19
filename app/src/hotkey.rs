@@ -3,7 +3,10 @@
 
 use crate::{cli::PanelGame, control::RunControl};
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 use unibot_platform::{accessibility_allowed, screen_recording_allowed};
@@ -97,7 +100,14 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, state: &HotkeyState) {
 /// What the shortcut does: pause a running bot, else run it when the panel's
 /// Run button would.
 pub fn on_shortcut(control: &RunControl, preview: bool, event: ShortcutEvent) {
-    if event.state != ShortcutState::Pressed || control.is_stopped() {
+    // Holding the key sends Pressed again on every key repeat; only the
+    // first one of a hold toggles, or the bot would flip on and off.
+    static HELD: AtomicBool = AtomicBool::new(false);
+    if event.state == ShortcutState::Released {
+        HELD.store(false, Ordering::Release);
+        return;
+    }
+    if HELD.swap(true, Ordering::AcqRel) || control.is_stopped() {
         return;
     }
     if control.snapshot().running {
