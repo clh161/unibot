@@ -33,6 +33,13 @@ describe("hotkey text", () => {
   });
 });
 
+/** A header button's tooltip, with its key cap set apart by a space. */
+const tip = (label: string) => {
+  const t = screen.getByLabelText(label).closest(".tip-wrap")!.querySelector(".tip")!;
+  const keys = t.querySelector("kbd")?.textContent;
+  return keys ? `${t.textContent!.slice(0, -keys.length)} ${keys}` : t.textContent;
+};
+
 async function openDialog() {
   window.history.replaceState(null, "", "/");
   localStorage.clear();
@@ -52,7 +59,10 @@ describe("hotkey dialog", () => {
     fireEvent.keyDown(window, { code: "ShiftLeft", key: "Shift", shiftKey: true });
     fireEvent.keyDown(window, { code: "KeyR", key: "R", ctrlKey: true, shiftKey: true });
     await waitFor(() => expect(document.querySelector(".hotkey-keys")!.textContent).toBe("Ctrl+Shift+R"));
-    expect(screen.getByLabelText("Run").getAttribute("title")).toBe("Run (Ctrl+Shift+R)");
+    expect(tip("Run")).toBe("Run Ctrl+Shift+R");
+    // Pause is disabled while paused, and still shows the hotkey.
+    expect((screen.getByLabelText("Pause") as HTMLButtonElement).disabled).toBe(true);
+    expect(tip("Pause")).toBe("Not running Ctrl+Shift+R");
     fireEvent.click(screen.getByText("Use F16"));
     await waitFor(() => expect(document.querySelector(".hotkey-keys")!.textContent).toBe("F16"));
   });
@@ -75,6 +85,7 @@ describe("hotkey dialog", () => {
     expect(document.querySelector(".hotkey-keys")!.textContent).toBe("F16");
     fireEvent.click(screen.getByText("Turn off"));
     await waitFor(() => expect(document.querySelector(".hotkey-keys")!.textContent).toBe("Off"));
-    expect(screen.getByLabelText("Run").getAttribute("title")).not.toContain("(");
+    expect(tip("Run")).toBe("Run");
+    expect(screen.getByLabelText("Run").closest(".tip-wrap")!.querySelector("kbd")).toBeNull();
   });
 });

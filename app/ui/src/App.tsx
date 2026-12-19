@@ -598,27 +598,47 @@ function PermissionCard({
   );
 }
 
+/**
+ * A tooltip that shows the hotkey as a key cap. Unlike `title`, it also shows
+ * on a disabled button, which is where one of Run and Pause always is.
+ */
+function Tip({ text, keys, children }: { text: string; keys: string; children: ReactNode }) {
+  return (
+    <span className="tip-wrap">
+      {children}
+      <span className="tip" role="tooltip">
+        {text}
+        {keys && <kbd>{keys}</kbd>}
+      </span>
+    </span>
+  );
+}
+
 /** Run and Pause as icon buttons in the header, so both tabs can use them. */
 function RunButtons({ view, hotkey, onRun, onPause }: { view: PanelView; hotkey: string; onRun: () => void; onPause: () => void }) {
   const blocked = missingPermissions(view).length > 0;
-  const keys = hotkey ? ` (${formatHotkey(hotkey)})` : "";
+  const keys = hotkey ? formatHotkey(hotkey) : "";
   const runHint = blocked
     ? "Allow the missing permission on the Control tab first"
     : view.state === "running"
       ? "Running"
       : view.canRun
-        ? `Run${keys}`
+        ? "Run"
         : view.profiles.length
           ? "Cannot run right now"
           : "Make a profile first";
   return (
     <div className="run-buttons">
-      <button className="icon-btn icon-run" aria-label="Run" title={runHint} disabled={!view.canRun || blocked} onClick={onRun}>
-        <PlayIcon />
-      </button>
-      <button className="icon-btn icon-pause" aria-label="Pause" title={view.canPause ? `Pause${keys}` : "Not running"} disabled={!view.canPause} onClick={onPause}>
-        <PauseIcon />
-      </button>
+      <Tip text={runHint} keys={keys}>
+        <button className="icon-btn icon-run" aria-label="Run" aria-keyshortcuts={hotkey || undefined} disabled={!view.canRun || blocked} onClick={onRun}>
+          <PlayIcon />
+        </button>
+      </Tip>
+      <Tip text={view.canPause ? "Pause" : "Not running"} keys={keys}>
+        <button className="icon-btn icon-pause" aria-label="Pause" aria-keyshortcuts={hotkey || undefined} disabled={!view.canPause} onClick={onPause}>
+          <PauseIcon />
+        </button>
+      </Tip>
     </div>
   );
 }
