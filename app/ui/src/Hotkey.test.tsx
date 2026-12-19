@@ -41,7 +41,7 @@ async function openDialog() {
   render(<App />);
   await waitFor(() => expect(screen.getByLabelText("Hotkey")).toBeTruthy());
   fireEvent.click(screen.getByLabelText("Hotkey"));
-  await waitFor(() => expect(document.querySelector(".hotkey-keys")!.textContent).toBe("Alt+Shift+Space"));
+  await waitFor(() => expect(document.querySelector(".hotkey-keys")!.textContent).toBe("F16"));
 }
 
 describe("hotkey dialog", () => {
@@ -53,15 +53,15 @@ describe("hotkey dialog", () => {
     fireEvent.keyDown(window, { code: "KeyR", key: "R", ctrlKey: true, shiftKey: true });
     await waitFor(() => expect(document.querySelector(".hotkey-keys")!.textContent).toBe("Ctrl+Shift+R"));
     expect(screen.getByLabelText("Run").getAttribute("title")).toBe("Run (Ctrl+Shift+R)");
-    fireEvent.click(screen.getByText("Use Alt+Shift+Space"));
-    await waitFor(() => expect(document.querySelector(".hotkey-keys")!.textContent).toBe("Alt+Shift+Space"));
+    fireEvent.click(screen.getByText("Use F16"));
+    await waitFor(() => expect(document.querySelector(".hotkey-keys")!.textContent).toBe("F16"));
   });
 
   it("Escape stops recording without closing the dialog, then closes it", async () => {
     await openDialog();
     fireEvent.click(screen.getByLabelText("Change hotkey"));
     fireEvent.keyDown(window, { code: "Escape", key: "Escape" });
-    expect(document.querySelector(".hotkey-keys")!.textContent).toBe("Alt+Shift+Space");
+    expect(document.querySelector(".hotkey-keys")!.textContent).toBe("F16");
     expect(document.querySelector(".hotkey-dialog")).not.toBeNull();
     fireEvent.keyDown(window, { code: "Escape", key: "Escape" });
     expect(document.querySelector(".hotkey-dialog")).toBeNull();
@@ -72,7 +72,7 @@ describe("hotkey dialog", () => {
     fireEvent.click(screen.getByLabelText("Change hotkey"));
     fireEvent.keyDown(window, { code: "Space", key: " ", metaKey: true });
     await waitFor(() => expect(screen.getByText(/another app may already use it/)).toBeTruthy());
-    expect(document.querySelector(".hotkey-keys")!.textContent).toBe("Alt+Shift+Space");
+    expect(document.querySelector(".hotkey-keys")!.textContent).toBe("F16");
     fireEvent.click(screen.getByText("Turn off"));
     await waitFor(() => expect(document.querySelector(".hotkey-keys")!.textContent).toBe("Off"));
     expect(screen.getByLabelText("Run").getAttribute("title")).not.toContain("(");

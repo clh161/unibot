@@ -190,7 +190,7 @@ function revisionOf(text: string | null): string {
   return hash.toString(16).padStart(8, "0");
 }
 
-const DEFAULT_HOTKEY = "Alt+Shift+Space";
+const DEFAULT_HOTKEY = "F16";
 
 /** A browser-only stand-in that mimics the Rust panel's rules. */
 export function mockBackend(): Backend {

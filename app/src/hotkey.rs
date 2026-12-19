@@ -9,9 +9,9 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, S
 use unibot_platform::{accessibility_allowed, screen_recording_allowed};
 use unibot_rules::RuleStore;
 
-/// Used until the user picks another. Option-Shift-Space types nothing in
-/// common apps and no macOS or Windows feature claims it.
-pub const DEFAULT: &str = "Alt+Shift+Space";
+/// Used until the user picks another. F16 types nothing and no macOS or
+/// Windows feature claims it.
+pub const DEFAULT: &str = "F16";
 
 /// The shortcut in use. `held` turns it off while the panel records a new one,
 /// so pressing the old keys there does not run the bot.
