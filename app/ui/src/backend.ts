@@ -66,6 +66,15 @@ export interface PanelSettings {
   snapshots: Record<string, string>;
 }
 
+/** The system-wide Run / Pause shortcut, such as "Alt+Shift+Space". */
+export interface Hotkey {
+  /** "" when off. */
+  shortcut: string;
+  default: string;
+  /** Why the saved shortcut could not be turned on. */
+  error: string | null;
+}
+
 /** A rule file and the revision it was read at. */
 export interface RulesText {
   json: string;
@@ -137,7 +146,12 @@ export interface Backend {
   deleteSnapshot(key: string, id: string): Promise<void>;
   /** How to connect Claude Code or Claude Desktop. */
   aiSetup(): Promise<AiSetup>;
-  /** Adds Unibot to Claude Desktop's config file. */
+  /** The Run / Pause hotkey. */
+  hotkey(): Promise<Hotkey>;
+  /** Saves and turns on a new Run / Pause shortcut ("" turns it off). Rejects if another app has it. */
+  setHotkey(shortcut: string): Promise<Hotkey>;
+  /** Turns the shortcut off while the panel records a new one (false turns it back on). */
+  holdHotkey(hold: boolean): Promise<void>;
 }
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -163,6 +177,9 @@ const tauriBackend: Backend = {
   captureSnapshot: (key) => invoke<SnapshotInfo>("snapshot_capture", { key }),
   deleteSnapshot: (key, id) => invoke("snapshot_delete", { key, id }),
   aiSetup: () => invoke<AiSetup>("ai_setup"),
+  hotkey: () => invoke<Hotkey>("hotkey_view"),
+  setHotkey: (shortcut) => invoke<Hotkey>("hotkey_set", { shortcut }),
+  holdHotkey: (hold) => invoke("hotkey_hold", { hold }),
 };
 
 /** The browser preview's stand-in for the store's revision hash. */
@@ -172,6 +189,8 @@ function revisionOf(text: string | null): string {
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
   return hash.toString(16).padStart(8, "0");
 }
+
+const DEFAULT_HOTKEY = "Alt+Shift+Space";
 
 /** A browser-only stand-in that mimics the Rust panel's rules. */
 export function mockBackend(): Backend {
@@ -233,6 +252,7 @@ export function mockBackend(): Backend {
     edit(s);
     localStorage.setItem(SETTINGS, JSON.stringify(s));
   };
+  let hotkey = DEFAULT_HOTKEY;
   const t0 = Date.now();
   const elapsed = () => accumulated + (running ? (Date.now() - resumedAt) / 1000 : 0);
   return {
@@ -400,6 +420,15 @@ export function mockBackend(): Backend {
     async aiSetup() {
       return aiSetup();
     },
+    async hotkey() {
+      return { shortcut: hotkey, default: DEFAULT_HOTKEY, error: null };
+    },
+    async setHotkey(shortcut) {
+      if (shortcut === "Super+Space") throw "Cannot use Super+Space: another app may already use it";
+      hotkey = shortcut;
+      return { shortcut, default: DEFAULT_HOTKEY, error: null };
+    },
+    async holdHotkey() {},
   };
 }
 

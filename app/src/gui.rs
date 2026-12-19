@@ -1,7 +1,7 @@
 use crate::{
     cli::{PanelGame, WatchArgs},
     control::RunControl,
-    custom, identity, watch,
+    custom, hotkey, identity, watch,
     window::window_apps,
 };
 use anyhow::{Context, Result};
@@ -677,11 +677,21 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
     let menu_control = Arc::clone(&control);
     let exit_control = Arc::clone(&control);
     let exit_finished = Arc::clone(&finished);
+    let hotkey_control = Arc::clone(&control);
     let builder = tauri::Builder::default()
         // Remembers the panel's position and size; every profile, preview and
         // live share the same layout.
         .plugin(tauri_plugin_window_state::Builder::default().build())
-        .manage(state);
+        // The Run / Pause hotkey works while another app has the keyboard.
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |_, _, event| {
+                    hotkey::on_shortcut(&hotkey_control, preview, event)
+                })
+                .build(),
+        )
+        .manage(state)
+        .manage(hotkey::HotkeyState::default());
     // macOS apps need a menu bar (Quit, Copy). On Windows a menu would be a
     // bar inside the panel window, and the title bar already closes it.
     #[cfg(target_os = "macos")]
@@ -724,7 +734,10 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
             panel_settings,
             save_tab,
             save_snapshot_choice,
-            ai_setup
+            ai_setup,
+            hotkey::hotkey_view,
+            hotkey::hotkey_set,
+            hotkey::hotkey_hold
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -736,6 +749,7 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
                 }
                 handle.exit(0);
             });
+            hotkey::start(app.handle(), &app.state::<hotkey::HotkeyState>());
             #[cfg(target_os = "macos")]
             set_dock_icon();
             #[cfg(not(target_os = "macos"))]

@@ -124,6 +124,7 @@ Your edits and the AI's never overwrite each other. Every write names the revisi
 ## Running and pausing ⏯️
 
 - **Run** starts the selected profile from fresh screenshots. **Pause** stops new clicks; any click already pressed finishes its release.
+- ⌨️ **Hotkey:** press **⌥⇧Space** (Alt+Shift+Space on Windows) in any app to run or pause, even while the game window has the keyboard. Click the keyboard button in the panel's header to change it or turn it off; it is saved as `runHotkey` in `settings.json`.
 - The profile can only be changed while paused, and switching invalidates every earlier observation, so the old profile can never click after a switch.
 - The status line and activity log say what the bot did and why it paused (Pause pressed, an error, or the window going away). If nothing was clicked for 3 minutes, the panel warns that the bot may be stuck.
 - The panel remembers the last profile and its own size and position. Closing it stops the bot.
