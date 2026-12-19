@@ -343,3 +343,15 @@ kbd {
 .hotkey-box.recording .hotkey-keys { font-family: inherit; font-size: 13px; color: var(--accent); letter-spacing: 0; }
 .hotkey-box.off .hotkey-keys { color: var(--faint); }
 .hotkey-action { font-size: 11.5px; color: var(--faint); }
+
+/* Header tooltips (Run / Pause): shown on hover even when the button is disabled. */
+.tip-wrap { position: relative; display: inline-flex; }
+.tip-wrap .icon-btn:disabled { pointer-events: none; }
+.tip {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40; white-space: nowrap; pointer-events: none;
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 500;
+  background: color-mix(in srgb, var(--bg) 92%, white 8%); color: var(--text); border: 1px solid var(--card-border);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3); opacity: 0; transform: translateY(-2px); transition: opacity 0.1s, transform 0.1s;
+}
+.tip-wrap:hover .tip { opacity: 1; transform: none; transition-delay: 0.3s; }
+.tip kbd { font-size: 10.5px; }
