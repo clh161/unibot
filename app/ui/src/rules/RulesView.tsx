@@ -1,14 +1,14 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { backend, isMock, isStale, type Profile } from "../backend";
 import {
-  checkItems, clickChoices, clickFrom, clickIndex, withIds, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, DEFAULT_WAIT_MS, parseHex, reshapeRect, withColor, withRect, round4, uid, ruleVerdict, screenVerdict,
-  type After, type Check, type Handle, type Rect, type Frame, type Outcome, type Pt, type RGB, type Rule, type RuleProfile, type RuleResult,
+  MAX_TEMPLATE_SIDE, checkItems, clickChoices, clickFrom, clickIndex, withIds, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, DEFAULT_WAIT_MS, parseHex, reshapeRect, withColor, withRect, round4, uid, ruleVerdict, screenVerdict,
+  type Template, type After, type Check, type Handle, type Rect, type Frame, type Outcome, type Pt, type RGB, type Rule, type RuleProfile, type RuleResult,
 } from "./model";
 import { SNAP_H, SNAP_W, blankSnapshot, decodeSnapshot, sampleSnapshots, type Snapshot } from "./snapshots";
 import "./rules.css";
 
 /** "area" redraws the focused region's area; "color" re-picks the focused check's colour from the snapshot. */
-type Tool = "pick" | "region" | "target" | "color" | "area" | null;
+type Tool = "template" | "pick" | "region" | "target" | "color" | "area" | null;
 type Sel = { kind: "rule" | "screen"; id: string };
 
 /**
@@ -268,7 +268,7 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
     setItems(next);
     setFocus(items.length);
     // A rule's first region usually means "click that thing wherever it is".
-    if (rule && "region" in c && !items.some((x) => "region" in x) && "fixed" in rule.do.click.target) {
+    if (rule && ("region" in c || "template" in c) && !items.some((x) => "region" in x || "template" in x) && "fixed" in rule.do.click.target) {
       updateRule(rule.id, (r) => clickFrom({ ...r, when: { all: next } }, items.length));
     }
   };
@@ -611,6 +611,7 @@ function Stage(props: {
   const mask = useRef<HTMLCanvasElement>(null);
   const loupe = useRef<HTMLCanvasElement>(null);
   const img = useRef<HTMLImageElement>(null);
+  const [cropError, setCropError] = useState("");
   const [hover, setHover] = useState<{ x: number; y: number; rgb: RGB } | null>(null);
   const [drag, setDrag] = useState<{ a: { x: number; y: number }; b: { x: number; y: number } } | null>(null);
   // Moving or resizing the focused region on the snapshot (window points).
@@ -690,12 +691,28 @@ function Stage(props: {
       setShape({ handle, a: p, from, now: from });
       return;
     }
-    if (tool === "region" || tool === "area") {
+    if (tool === "template" || tool === "region" || tool === "area") {
       (e.target as Element).setPointerCapture?.(e.pointerId);
       setDrag({ a: p, b: p });
     }
   };
   const toRect = (r: Rect): Rect => ({ x: round4(r.x / geo.w), y: round4(r.y / geo.h), width: round4(r.width / geo.w), height: round4(r.height / geo.h) });
+  // Use the same inclusive capture bounds for the live size and the saved
+  // pixels, even on Retina displays and when dragging backwards.
+  const cropBounds = (a: Pt, b: Pt) => {
+    const x = Math.floor(Math.min(a.x, b.x) * FW / geo.w);
+    const y = Math.floor(Math.min(a.y, b.y) * FH / geo.h);
+    const width = Math.ceil((Math.max(a.x, b.x) + 1) * FW / geo.w) - x;
+    const height = Math.ceil((Math.max(a.y, b.y) + 1) * FH / geo.h) - y;
+    const valid = [width, height].every(n => n >= 4 && n <= MAX_TEMPLATE_SIDE);
+    const label = `${width} × ${height} px · ${valid ? "Release to add image" : "Use 4–" + MAX_TEMPLATE_SIDE + " px per side"}`;
+    return { x, y, width, height, valid, label };
+  };
+  const crop = tool === "template" && drag ? cropBounds(drag.a, drag.b) : null;
+  useEffect(() => {
+    setCropError("");
+    setDrag(null);
+  }, [tool, snap.id]);
   const onUp = (e: ReactPointerEvent) => {
     const p = toPx(e);
     const pt = geo.snapPoint(p.x, p.y);
@@ -703,6 +720,26 @@ function Stage(props: {
       const moved = shape.now.x !== shape.from.x || shape.now.y !== shape.from.y || shape.now.width !== shape.from.width || shape.now.height !== shape.from.height;
       if (moved) props.onReshape(toRect(shape.now));
       setShape(null);
+      return;
+    }
+    if (tool === "template" && drag) {
+      setDrag(null);
+      const { x, y, width, height, valid, label } = cropBounds(drag.a, p);
+      if (!valid) {
+        setCropError(label);
+        return;
+      }
+      const rgb: number[] = [];
+      for (let row = y; row < y+height; row++) {
+        for (let col = x; col < x+width; col++) {
+          const i = (row*FW+col)*4;
+          const d = snap.frame.data;
+          rgb.push(d[i], d[i+1], d[i+2]);
+        }
+      }
+      props.onAdd({ template: { width, height, rgb, tolerance: 12 } });
+      setCropError("");
+      setTool(null);
       return;
     }
     if (tool === "area" && drag) {
@@ -747,6 +784,7 @@ function Stage(props: {
       <div className="toolbar">
         <ToolButton tool="pick" cur={tool} set={setTool} label="Pick colour" hint="Click pixels to add colour checks" />
         <ToolButton tool="region" cur={tool} set={setTool} label="Region" hint="Draw the area to search. Its colour starts as the pixel you press on; change it on the check." />
+        <ToolButton tool="template" cur={tool} set={setTool} label="Match image" hint="Drag around an icon to find it anywhere in the window" />
         {rule && <ToolButton tool="target" cur={tool} set={setTool} label="Click target" hint="Click where the bot should click" />}
         <span className="hover-read">
           {hover ? (
@@ -771,6 +809,7 @@ function Stage(props: {
           onPointerMove={onMove}
           onPointerLeave={() => setHover(null)}
           onPointerDown={onDown}
+          onPointerCancel={() => { setDrag(null); setShape(null); }}
           onPointerUp={onUp}
         >
           <img ref={img} src={snap.url} alt={snap.name} draggable={false} />
@@ -782,6 +821,11 @@ function Stage(props: {
           {tool === "area" && focus !== null && (
             <div className="tool-banner" role="status">
               ⬚ Drag a new area for check {focus + 1}. Its colour stays the same. Esc to cancel.
+            </div>
+          )}
+          {tool === "template" && (
+            <div className="tool-banner" role="status" data-size={crop ? (crop.valid ? "valid" : "invalid") : cropError ? "invalid" : undefined}>
+              {crop?.label ?? (cropError || `Drag around an icon or button · 4–${MAX_TEMPLATE_SIDE} px per side`)}
             </div>
           )}
           {tool === "region" && (
@@ -803,6 +847,12 @@ function Stage(props: {
                 live={focus === i && shape ? shape.now : undefined}
               />
             ))}
+            {items.map((check, i) => {
+              if (!("template" in check)) return null;
+              const found = evaluate(snap.frame, check, profile).found;
+              const w = check.template.width * geo.w / FW, h = check.template.height * geo.h / FH;
+              return found && <rect key={i} x={found.x*geo.w-w/2} y={found.y*geo.h-h/2} width={w} height={h} rx="3" fill="none" stroke="#42e6aa" strokeWidth="2" pointerEvents="none" />;
+            })}
             {ruleResult?.found && (
               <path
                 d={`M${ruleResult.found.x * geo.w} ${ruleResult.found.y * geo.h - 7}l7 7l-7 7l-7 -7z`}
@@ -830,11 +880,28 @@ function Stage(props: {
         <div className="loupe-col">
           <canvas ref={loupe} width={88} height={88} className="loupe" />
           <span className="faint small">Zoom 8×</span>
-          {focused && <span className="mask-key"><span className="swatch" /> pixels this check accepts</span>}
+          {focused && !("template" in focused) && <span className="mask-key"><span className="swatch" /> pixels this check accepts</span>}
         </div>
       </div>
     </div>
   );
+}
+
+function Crop({ template }: { template: Template }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const { width, height, rgb } = template;
+  useEffect(() => {
+    const ctx = ref.current?.getContext("2d");
+    if (!ctx) return;
+    const pixels = ctx.createImageData(width, height);
+    for (let i = 0; i < width*height; i++) {
+      for (let c = 0; c < 3; c++) pixels.data[i*4+c] = rgb[i*3+c];
+      pixels.data[i*4+3] = 255;
+    }
+    ctx.putImageData(pixels, 0, 0);
+  }, [width, height, rgb]);
+  if (!(width > 0 && width <= MAX_TEMPLATE_SIDE && height > 0 && height <= MAX_TEMPLATE_SIDE)) return null;
+  return <canvas className="crop" ref={ref} width={width} height={height} />;
 }
 
 function ToolButton({ tool, cur, set, label, hint }: { tool: Tool; cur: Tool; set: (t: Tool) => void; label: string; hint: string }) {
@@ -842,6 +909,7 @@ function ToolButton({ tool, cur, set, label, hint }: { tool: Tool; cur: Tool; se
     <button className={"tool" + (cur === tool ? " on" : "")} title={hint} onClick={() => set(cur === tool ? null : tool)}>
       {tool === "pick" && <PipetteIcon />}
       {tool === "region" && <RegionIcon />}
+      {tool === "template" && <ImageIcon />}
       {tool === "target" && <TargetIcon />}
       {label}
     </button>
@@ -948,6 +1016,7 @@ function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, set
       <div className="add-row">
         <button className={"chip-btn" + (tool === "pick" ? " on" : "")} onClick={() => setTool(tool === "pick" ? null : "pick")}>+ Pixel</button>
         <button className={"chip-btn" + (tool === "region" ? " on" : "")} onClick={() => setTool(tool === "region" ? null : "region")}>+ Region</button>
+        <button className={"chip-btn" + (tool === "template" ? " on" : "")} onClick={() => setTool(tool === "template" ? null : "template")}>+ Image</button>
         {screens.length > 0 && (
           <button className="chip-btn" onClick={() => setItems([...items, { screen: { id: screens[0].id } }])}>+ Screen</button>
         )}
@@ -1014,6 +1083,19 @@ function CheckRow(props: {
         />
       </>
     );
+  } else if ("template" in base) {
+    const t = base.template;
+    body = <>
+      <div className="check-top">
+        <Crop template={t} />
+        <span className="check-title"><b>{i+1}</b> {inverted ? "Exclude image" : "Image"}
+          <span className="check-sub">{t.width} × {t.height} px</span>
+        </span>
+        {pass}
+      </div>
+      <Tolerance value={t.tolerance} onChange={(tolerance) => onChange(wrap({ template: { ...t, tolerance } }))} />
+      <div className="check-sub">First match · original size</div>
+    </>;
   } else if ("region" in base) {
     const r = base.region.rect;
     body = (
@@ -1254,7 +1336,7 @@ function RuleEditor(props: {
           <button
             className={"found" in t ? "on" : ""}
             disabled={choices.length === 0}
-            title={choices.length ? "" : "Add a Pixel or Region check first"}
+            title={choices.length ? "" : "Add a Pixel, Region or Image check first"}
             onClick={() => {
               const first = choices.find((i) => "region" in props.items[i]) ?? choices[0];
               update((r) => clickFrom(r, first));
@@ -1291,7 +1373,7 @@ function RuleEditor(props: {
           </div>
           <div className="row">
             <span className="faint">
-              {clicked !== null && "pixel" in props.items[clicked] ? "That pixel, moved by" : "Centre of the found colour, moved by"}
+              {clicked !== null && "pixel" in props.items[clicked] ? "That pixel, moved by" : "Centre of the match, moved by"}
             </span>
             <label className="field inline">
               offset X
@@ -1530,11 +1612,13 @@ function fmtMs(ms: number) {
 
 const svg = { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
 const PipetteIcon = () => (<svg {...svg}><path d="m2 22 1-1h3l9-9" /><path d="M3 21v-3l9-9" /><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" /></svg>);
+const ImageIcon = () => (<svg {...svg} aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="9" cy="9" r="2" /><path d="m3 18 5-5 3 3 5-6 5 6" /></svg>);
 const RegionIcon = () => (<svg {...svg}><rect x="4" y="4" width="16" height="16" rx="2" strokeDasharray="3 3" /></svg>);
 const TargetIcon = () => (<svg {...svg}><circle cx="12" cy="12" r="7" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg>);
 
 /** "Region #839B5B" or "Pixel (264, 342)", naming a check in the Do picker. */
 function describePositional(c: Check, geo: { px: (p: Pt) => { x: number; y: number } }): string {
+  if ("template" in c) return `Image ${c.template.width} × ${c.template.height}`;
   if ("region" in c) return `Region ${hex(c.region.rgb)}`;
   if ("pixel" in c) {
     const p = geo.px(c.pixel.point);

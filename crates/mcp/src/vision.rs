@@ -162,7 +162,7 @@ impl View {
                 }
             }
             Check::Not(inner) => self.draw_check(inner, number, rgb),
-            Check::Screen { .. } => {}
+            Check::Template { .. } | Check::Screen { .. } => {}
         }
     }
 

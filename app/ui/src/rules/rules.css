@@ -223,3 +223,10 @@ option { background: var(--bg); }
 /* A change saved outside the tab (an AI client) while the user was editing. */
 .rules-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.1); font-size: 12px; }
 .rules-conflict span { flex: 1 1 260px; }
+
+.stage.tool-template { cursor: crosshair; }
+.crop { width: 66px; height: 48px; object-fit: contain; border-radius: 6px; border: 1px solid var(--card-border); background: var(--bg); }
+.toolbar { height: auto; flex-wrap: wrap; }
+.tool-banner[data-size] { font-variant-numeric: tabular-nums; }
+.tool-banner[data-size="valid"] { color: #b5f7d0; background: rgba(6, 48, 36, .95); }
+.tool-banner[data-size="invalid"] { color: #ffdcc0; background: rgba(78, 30, 13, .95); }

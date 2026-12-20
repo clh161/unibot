@@ -321,7 +321,7 @@ fn uses_screen(check: &unibot_rules::Check, id: &str) -> bool {
         Check::Screen { id: used } => used == id,
         Check::All(checks) | Check::Any(checks) => checks.iter().any(|c| uses_screen(c, id)),
         Check::Not(inner) => uses_screen(inner, id),
-        Check::Pixel { .. } | Check::Region { .. } => false,
+        Check::Template { .. } | Check::Pixel { .. } | Check::Region { .. } => false,
     }
 }
 

@@ -73,6 +73,7 @@ The panel shows which permission is missing and opens the right System Settings 
 - **Rules** run top to bottom, and the first match wins. Each rule has *When* (colour checks), *Do* (click a fixed point, or where a region found its colour), *Then* (wait, or wait until a screen shows) and a cooldown.
 - **Screens** are named checks, such as "City" or "Market open", that many rules can share.
 - **Pick colour** adds a pixel check from the snapshot, **Region** searches an area, and **Click target** sets where to click. The tolerance slider paints every pixel the check would accept, and every check shows ✓/✗ with the colour difference.
+- **Match image** searches the whole window for an image you select on a snapshot. Drag around a distinctive icon or label (4–1,024 capture pixels per side, including Retina scaling). The live size readout shows the capture dimensions as you drag (green means the size is valid). Every RGB channel must be within tolerance at the original pixel size. The first match in reading order wins. Use **Click where found** to click its centre. Recapture after zoom or display scale changes. Crop pixels are stored in rule JSON and backups, so avoid sensitive areas when sharing rules.
 - **Test on every snapshot** shows what each rule does on all saved snapshots, and the strip shows which rule the bot would click on each.
 - Rule edits take effect while running. Rules with no checks yet are kept but skipped.
 
@@ -209,7 +210,7 @@ Planned, in no fixed order. Ideas and pull requests are welcome.
 **🧩 Rules**
 - [x] 🤖 MCP server, so an AI agent can build and fix rules from a snapshot
 - [ ] 🔁 Actions beyond a single click: drag and swipe, long-press, key presses and click sequences
-- [ ] 🖼️ Image or template matching alongside pixel checks, for buttons that move around
+- [x] 🖼️ Image matching alongside pixel checks, for buttons that move around
 - [ ] 🧠 Screens and state: wait-until, counters and simple variables (for example "every 30 minutes")
 - [ ] 📦 Import and export a profile as a single file to share
 

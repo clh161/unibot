@@ -26,6 +26,7 @@ impl Outcome {
 /// Evaluates checks for one frame and caches each screen's result, so many
 /// rules scoped to the same screen cost one check.
 pub struct FrameEvaluator<'a> {
+    last_template: Option<(&'a Check, Outcome)>,
     frame: &'a RgbaImage,
     screens: HashMap<&'a str, &'a Check>,
     cache: HashMap<&'a str, bool>,
@@ -34,6 +35,7 @@ pub struct FrameEvaluator<'a> {
 impl<'a> FrameEvaluator<'a> {
     pub fn new(frame: &'a RgbaImage, profile: &'a RuleProfile) -> Self {
         Self {
+            last_template: None,
             frame,
             screens: profile
                 .screens
@@ -62,7 +64,7 @@ impl<'a> FrameEvaluator<'a> {
     pub fn position(&mut self, check: &'a Check) -> Option<Point> {
         match check {
             Check::Pixel { point, .. } => self.check(check).passed.then_some(*point),
-            Check::Region { .. } => self.check(check).found,
+            Check::Region { .. } | Check::Template { .. } => self.check(check).found,
             _ => None,
         }
     }
@@ -88,6 +90,24 @@ impl<'a> FrameEvaluator<'a> {
                 min_pixels,
                 ..
             } => region(self.frame, rect, *rgb, *tolerance, *min_pixels),
+            Check::Template {
+                width,
+                height,
+                rgb,
+                tolerance,
+                ..
+            } => {
+                // A named click target often looks up the crop again on this frame.
+                if let Some((previous, outcome)) = self.last_template
+                    && std::ptr::eq(previous, check)
+                {
+                    outcome
+                } else {
+                    let outcome = template(self.frame, *width, *height, rgb, *tolerance);
+                    self.last_template = Some((check, outcome));
+                    outcome
+                }
+            }
             Check::Screen { id } => {
                 if self.screen(id) {
                     Outcome::PASS
@@ -225,4 +245,44 @@ pub(crate) fn aim(mask: &[bool], w: usize, h: usize) -> Option<(usize, usize)> {
         }
     }
     Some((pick % w, pick / w))
+}
+
+// Reject candidates using two contrasting pixels before checking the whole crop.
+// Scan in reading order so repeated icons have a deterministic winner.
+pub(crate) fn template(frame: &RgbaImage, w: u32, h: u32, rgb: &[u8], tol: u8) -> Outcome {
+    if w == 0
+        || h == 0
+        || w > crate::model::MAX_TEMPLATE_SIDE
+        || h > crate::model::MAX_TEMPLATE_SIDE
+        || w > frame.width()
+        || h > frame.height()
+        || rgb.len() != (w * h * 3) as usize
+    {
+        return Outcome::FAIL;
+    }
+    let anchor = (0..w * h)
+        .max_by_key(|&i| {
+            (0..3)
+                .map(|c| rgb[i as usize * 3 + c].abs_diff(rgb[c]))
+                .max()
+        })
+        .unwrap();
+    for y in 0..=frame.height() - h {
+        for x in 0..=frame.width() - w {
+            let matches = |i: u32| {
+                let p = frame.get_pixel(x + i % w, y + i / w).0;
+                p[3] > 0 && (0..3).all(|c| p[c].abs_diff(rgb[i as usize * 3 + c]) <= tol)
+            };
+            if matches(anchor) && (0..w * h).all(matches) {
+                return Outcome {
+                    passed: true,
+                    found: Some(Point::new(
+                        (x as f64 + w as f64 / 2.) / frame.width() as f64,
+                        (y as f64 + h as f64 / 2.) / frame.height() as f64,
+                    )),
+                };
+            }
+        }
+    }
+    Outcome::FAIL
 }

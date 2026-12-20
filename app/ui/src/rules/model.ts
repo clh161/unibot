@@ -9,7 +9,10 @@ export interface Rect { x: number; y: number; width: number; height: number }
 export type PixelCheck = { pixel: { point: Pt; rgb: RGB; tolerance: number; id?: string } };
 export type RegionCheck = { region: { rect: Rect; rgb: RGB; tolerance: number; minPixels: number; id?: string } };
 export type ScreenCheck = { screen: { id: string } };
+export const MAX_TEMPLATE_SIDE = 1024;
+export type Template = { width: number; height: number; rgb: number[]; tolerance: number; id?: string };
 export type Check =
+  | { template: Template }
   | PixelCheck
   | RegionCheck
   | ScreenCheck
@@ -77,8 +80,45 @@ export interface Outcome {
   count?: number;
 }
 
+// Snapshot frames and editor checks are immutable. Reuse a scan across the
+// markers, verdicts, and target lookup, including while moving the pointer.
+const scans = new WeakMap<Frame, WeakMap<Template, Outcome>>();
+function search(frame: Frame, t: Template): Outcome {
+  const { width: w, height: h, rgb, tolerance } = t;
+  if (!(w > 0 && h > 0 && w <= MAX_TEMPLATE_SIDE && h <= MAX_TEMPLATE_SIDE && rgb.length === w*h*3)) return { passed: false };
+  const { data, width, height } = frame;
+  let anchor = 0, contrast = 0;
+  for (let i = 0; i < w*h; i++) {
+    for (let c = 0; c < 3; c++) {
+      const delta = Math.abs(rgb[3*i+c] - rgb[c]);
+      if (delta > contrast) { contrast = delta; anchor = i; }
+    }
+  }
+  for (let y = 0; y <= height-h; y++) {
+    candidate: for (let x = 0; x <= width-w; x++) {
+      for (let j = -1; j < w*h; j++) {
+        const i = j < 0 ? anchor : j;
+        const p = ((y + Math.floor(i/w))*width + x + i%w)*4;
+        if (!data[p+3]) continue candidate;
+        for (let c = 0; c < 3; c++) {
+          if (Math.abs(data[p+c] - rgb[3*i+c]) > tolerance) continue candidate;
+        }
+      }
+      return { passed: true, found: { x: (x+w/2)/width, y: (y+h/2)/height } };
+    }
+  }
+  return { passed: false };
+}
+
 export function evaluate(frame: Frame, check: Check, profile: RuleProfile, depth = 0): Outcome {
   if (depth > 16) return { passed: false };
+  if ("template" in check) {
+    const cache = scans.get(frame) ?? new WeakMap<Template, Outcome>();
+    scans.set(frame, cache);
+    const outcome = cache.get(check.template) ?? search(frame, check.template);
+    cache.set(check.template, outcome);
+    return outcome;
+  }
   if ("pixel" in check) {
     const { point, rgb, tolerance } = check.pixel;
     const actual = colorAt(frame, point);
@@ -209,18 +249,19 @@ export function evaluateRule(frame: Frame, rule: Rule, profile: RuleProfile): Ru
 /** Where a pixel or region check would be clicked, if it passes (mirrors FrameEvaluator::position). */
 export function position(frame: Frame, check: Check, profile: RuleProfile): Pt | undefined {
   if ("pixel" in check) return evaluate(frame, check, profile).passed ? check.pixel.point : undefined;
-  if ("region" in check) return evaluate(frame, check, profile).found;
+  if ("template" in check || "region" in check) return evaluate(frame, check, profile).found;
   return undefined;
 }
 
 /** The id of a pixel or region check (not an inverted one), the kinds "Click where found" can use. */
 export function positionalId(check: Check): string | undefined {
   if ("pixel" in check) return check.pixel.id;
+  if ("template" in check) return check.template.id;
   if ("region" in check) return check.region.id;
   return undefined;
 }
 
-const isPositional = (c: Check) => "pixel" in c || "region" in c;
+const isPositional = (c: Check) => "pixel" in c || "region" in c || "template" in c;
 
 /** The check a "Click where found" rule clicks when `from` names one (mirrors Rule::click_source). */
 export function clickSource(rule: Rule): Check | undefined {
@@ -244,7 +285,7 @@ export function clickIndex(rule: Rule): number | null {
   if (!("found" in t)) return null;
   const items = checkItems(rule.when);
   const source = clickSource(rule);
-  const i = source ? items.indexOf(source) : items.findIndex((c) => "region" in c);
+  const i = source ? items.indexOf(source) : items.findIndex((c) => "region" in c || "template" in c);
   return i >= 0 ? i : null;
 }
 
@@ -259,6 +300,7 @@ export function withIds(items: Check[]): Check[] {
     if (!isPositional(c) || positionalId(c)) return c;
     const id = uid("c", taken);
     taken.push(id);
+    if ("template" in c) return { template: { ...c.template, id } };
     return "pixel" in c ? { pixel: { ...c.pixel, id } } : { region: { ...(c as RegionCheck).region, id } };
   });
 }
@@ -281,6 +323,7 @@ export function explainCheck(frame: Frame, check: Check, profile: RuleProfile): 
   const inverted = "not" in check;
   const base = inverted ? check.not : check;
   const inner = inverted ? evaluate(frame, base, profile) : outcome;
+  if ("template" in base) return inverted ? "image is present" : "image not found at the captured size";
   if ("pixel" in base) {
     const tol = base.pixel.tolerance;
     if (inverted) return `colour is present (off by ${inner.diff}, within ±${tol}), but this check wants it absent`;

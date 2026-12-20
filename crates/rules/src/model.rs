@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use unibot_core::{Point, Rect};
 
+pub(crate) const MAX_TEMPLATE_SIDE: u32 = 1024;
+
 /// A profile's rule file. Rules are checked top to bottom on every frame and
 /// the first rule whose checks pass is clicked, so order is priority.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -59,6 +61,16 @@ pub enum Check {
         #[serde(default = "default_min_pixels")]
         min_pixels: u32,
         /// Names this check so "click where found" can point at it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// A row-major RGB crop, searched at native capture resolution.
+    Template {
+        width: u32,
+        height: u32,
+        rgb: Vec<u8>,
+        #[serde(default = "default_tolerance")]
+        tolerance: u8,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
@@ -153,6 +165,12 @@ impl RuleProfile {
     }
 
     pub fn to_json(&self) -> Result<String> {
+        // Pretty-printing millions of channels puts every byte on a separate
+        // indented line, including in every backup. Keep large profiles compact.
+        let compact = serde_json::to_string(self)?;
+        if compact.len() > 64 * 1024 {
+            return Ok(compact);
+        }
         Ok(serde_json::to_string_pretty(self)?)
     }
 
@@ -229,8 +247,8 @@ impl RuleProfile {
                 RuleAction::Click {
                     target: Target::Found { .. },
                 } => ensure!(
-                    rule.click_source().is_some() || has_region(&rule.when),
-                    "rule `{}` clicks the found point but has no region check",
+                    rule.click_source().is_some() || has_search(&rule.when),
+                    "rule `{}` clicks the found point but has no region or image check",
                     rule.id
                 ),
             }
@@ -257,10 +275,14 @@ impl Rule {
     }
 }
 
-/// The pixel or region check called `id`, outside any `not`.
+/// The pixel, template or region check called `id`, outside any `not`.
 fn positional<'a>(check: &'a Check, id: &str) -> Option<&'a Check> {
     match check {
-        Check::Pixel { id: Some(own), .. } | Check::Region { id: Some(own), .. } if own == id => {
+        Check::Pixel { id: Some(own), .. }
+        | Check::Region { id: Some(own), .. }
+        | Check::Template { id: Some(own), .. }
+            if own == id =>
+        {
             Some(check)
         }
         Check::All(checks) | Check::Any(checks) => checks.iter().find_map(|c| positional(c, id)),
@@ -272,6 +294,17 @@ fn validate_check(check: &Check, screens: &HashMap<&str, &Check>) -> Result<()> 
     match check {
         Check::Pixel { point, .. } => point.validate(),
         Check::Region { rect, .. } => rect.validate(),
+        Check::Template {
+            width, height, rgb, ..
+        } => {
+            ensure!(
+                (1..=MAX_TEMPLATE_SIDE).contains(width)
+                    && (1..=MAX_TEMPLATE_SIDE).contains(height)
+                    && rgb.len() == (width * height * 3) as usize,
+                "image check requires RGB data for a crop up to {MAX_TEMPLATE_SIDE} × {MAX_TEMPLATE_SIDE} pixels"
+            );
+            Ok(())
+        }
         Check::Screen { id } => {
             ensure!(screens.contains_key(id.as_str()), "unknown screen `{id}`");
             Ok(())
@@ -306,7 +339,7 @@ fn no_cycle<'a>(
             checks.iter().try_for_each(|c| no_cycle(c, screens, path))
         }
         Check::Not(inner) => no_cycle(inner, screens, path),
-        Check::Pixel { .. } | Check::Region { .. } => Ok(()),
+        Check::Pixel { .. } | Check::Region { .. } | Check::Template { .. } => Ok(()),
     }
 }
 
@@ -314,10 +347,10 @@ fn is_empty_group(check: &Check) -> bool {
     matches!(check, Check::All(checks) | Check::Any(checks) if checks.is_empty())
 }
 
-fn has_region(check: &Check) -> bool {
+fn has_search(check: &Check) -> bool {
     match check {
-        Check::Region { .. } => true,
-        Check::All(checks) | Check::Any(checks) => checks.iter().any(has_region),
+        Check::Region { .. } | Check::Template { .. } => true,
+        Check::All(checks) | Check::Any(checks) => checks.iter().any(has_search),
         Check::Pixel { .. } | Check::Screen { .. } | Check::Not(_) => false,
     }
 }

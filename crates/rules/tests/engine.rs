@@ -298,3 +298,32 @@ fn region_clicks_on_the_colour_not_between_two_patches() {
     );
     assert_eq!(px.0[..3], GREEN, "{:?}", action.target);
 }
+
+#[test]
+fn template_tracks_a_moving_crop_and_respects_cooldown() {
+    let json = r#"{"name":"icons","rules":[{"id":"icon","name":"Icon","cooldownMs":2000,
+    "when":{"all":[{"template":{"id":"button","width":2,"height":1,"rgb":[30,240,90,255,200,22],"tolerance":1}}]},
+    "do":{"click":{"target":{"found":{"from":"button"}}}}}]}"#;
+    assert!(RuleProfile::from_json(&json.replace("200,22", "200")).is_err());
+    assert!(RuleProfile::from_json(&json.replace("width\":2", "width\":1025")).is_err());
+    let mut engine = engine(json);
+    let mut img = frame();
+    assert!(decide(&mut engine, &img, 0).is_none());
+    paint(&mut img, 98, 199, 1, 1, GREEN);
+    paint(&mut img, 99, 199, 1, 1, GOLD);
+    let action = decide(&mut engine, &img, 0).unwrap();
+    assert_eq!(action.target, Point::new(0.99, 0.9975));
+    engine.action_completed(&action, Duration::ZERO);
+    assert!(decide(&mut engine, &img, 500).is_none());
+    paint(&mut img, 1, 0, 1, 1, GOLD);
+    paint(&mut img, 0, 0, 1, 1, GREEN);
+    assert_eq!(
+        decide(&mut engine, &img, 2000).unwrap().target,
+        Point::new(0.01, 0.0025)
+    );
+    img.put_pixel(0, 0, Rgba([30, 240, 90, 0]));
+    assert_eq!(
+        decide(&mut engine, &img, 2100).unwrap().target,
+        action.target
+    );
+}

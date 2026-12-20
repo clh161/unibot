@@ -592,3 +592,31 @@ fn profiles_are_made_renamed_and_deleted_to_the_trash() {
     assert!(bins[0].join("snapshots/snap-1.png").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn large_templates_save_reload_and_match_at_the_size_limit() {
+    use unibot_rules::{Check, FrameEvaluator};
+    let (store, dir) = temp_store("large-template");
+    for (width, height) in [(1024, 32), (32, 1024), (1025, 32), (32, 1025)] {
+        let mut profile = RuleProfile::from_json(SAMPLE).unwrap();
+        profile.screens[0].check = Check::Template {
+            width,
+            height,
+            rgb: vec![120; (width * height * 3) as usize],
+            tolerance: 0,
+            id: None,
+        };
+        let json = profile.to_json().unwrap();
+        if width.max(height) > 1024 {
+            assert!(store.save_text("icons", &json).is_err());
+            continue;
+        }
+        assert!(store.save_text("icons", &json).unwrap().is_empty());
+        let saved = store.profile("icons", "{}").unwrap();
+        assert_eq!(saved, profile);
+        let frame = RgbaImage::from_pixel(width, height, Rgba([120, 120, 120, 255]));
+        let result = FrameEvaluator::new(&frame, &saved).check(&saved.screens[0].check);
+        assert_eq!(result.found, Some(unibot_core::Point::new(0.5, 0.5)));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

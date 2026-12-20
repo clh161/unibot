@@ -454,3 +454,30 @@ describe("click where found: which condition", () => {
     expect(checkItems(next.when).map((c) => ("pixel" in c ? c.pixel.id : "region" in c ? c.region.id : null))).toEqual(["c-1", "c-2"]);
   });
 });
+
+it("searches templates in reading order, including the bottom right and tolerance boundary", () => {
+  const profile = starterProfile({ title: "Icons" });
+  const template = { width: 2, height: 1, tolerance: 1, rgb: [30,240,90,255,200,22] };
+  const rule = clickFrom({ ...newRule(profile), when: { all: [{ template }] } }, 0);
+  const frame = frameOf([0,0,0]);
+  paint(frame, 8, 9, [30,240,90]);
+  paint(frame, 9, 9, [255,200,23]);
+  expect(evaluateRule(frame, rule, profile).target).toEqual({ x: 0.9, y: 0.95 });
+  expect(evaluate(frame, { template: { ...template, tolerance: 0 } }, profile).passed).toBe(false);
+  const moved = { ...frame, data: frame.data.slice() };
+  paint(moved, 0, 0, [30,240,90]);
+  paint(moved, 1, 0, [255,200,23]);
+  expect(evaluateRule(moved, rule, profile).target).toEqual({ x: 0.1, y: 0.05 });
+  expect(explainRule(frameOf([0,0,0]), rule, profile)).toContain("image not found");
+});
+
+it("matches a 1024 px template on either axis and rejects 1025 px", () => {
+  const profile = starterProfile({ title: "Large buttons" });
+  for (const [width, height] of [[1024, 4], [4, 1024], [1025, 4], [4, 1025]]) {
+    const data = new Uint8ClampedArray(width * height * 4).fill(255);
+    const template = { width, height, rgb: Array(width * height * 3).fill(255), tolerance: 0 };
+    const result = evaluate({ width, height, data }, { template }, profile);
+    expect(result.passed).toBe(Math.max(width, height) === 1024);
+    if (result.passed) expect(result.found).toEqual({ x: 0.5, y: 0.5 });
+  }
+});

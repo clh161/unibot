@@ -36,6 +36,10 @@ pub enum Explain {
         #[serde(skip_serializing_if = "Option::is_none")]
         nearest_off: Option<u8>,
     },
+    Template {
+        passed: bool,
+        found: Option<Point>,
+    },
     Screen {
         passed: bool,
         id: String,
@@ -60,6 +64,7 @@ impl Explain {
     pub fn passed(&self) -> bool {
         match self {
             Self::Pixel { passed, .. }
+            | Self::Template { passed, .. }
             | Self::Region { passed, .. }
             | Self::Screen { passed, .. }
             | Self::All { passed, .. }
@@ -72,7 +77,7 @@ impl Explain {
     /// passing all/any group, as the engine clicks it.
     pub fn found(&self) -> Option<Point> {
         match self {
-            Self::Region { found, .. } => *found,
+            Self::Template { found, .. } | Self::Region { found, .. } => *found,
             Self::All {
                 passed: true,
                 checks,
@@ -112,6 +117,19 @@ fn explain_at(frame: &RgbaImage, profile: &RuleProfile, check: &Check, depth: us
                 off: seen.map_or(255, |seen| off(seen, *rgb)),
                 seen,
                 tolerance: *tolerance,
+            }
+        }
+        Check::Template {
+            width,
+            height,
+            rgb,
+            tolerance,
+            ..
+        } => {
+            let result = crate::eval::template(frame, *width, *height, rgb, *tolerance);
+            Explain::Template {
+                passed: result.passed,
+                found: result.found,
             }
         }
         Check::Region {
