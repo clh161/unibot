@@ -4,68 +4,11 @@
     390,
     690
   ],
-  "screens": [
-    {
-      "id": "city",
-      "name": "City",
-      "check": {
-        "pixel": {
-          "point": {
-            "x": 0.0885,
-            "y": 0.9457
-          },
-          "rgb": [
-            200,
-            84,
-            15
-          ],
-          "tolerance": 12
-        }
-      }
-    },
-    {
-      "id": "market",
-      "name": "Market open",
-      "check": {
-        "all": [
-          {
-            "pixel": {
-              "point": {
-                "x": 0.1808,
-                "y": 0.2848
-              },
-              "rgb": [
-                254,
-                220,
-                78
-              ],
-              "tolerance": 12
-            }
-          },
-          {
-            "pixel": {
-              "point": {
-                "x": 0.8244,
-                "y": 0.2848
-              },
-              "rgb": [
-                255,
-                69,
-                29
-              ],
-              "tolerance": 12
-            }
-          }
-        ]
-      }
-    }
-  ],
   "rules": [
     {
       "id": "complete-bounty",
       "name": "Complete bounty",
       "enabled": true,
-      "screen": null,
       "when": {
         "all": [
           {
@@ -119,23 +62,54 @@
       "id": "collect-sale",
       "name": "Collect market sale",
       "enabled": true,
-      "screen": "market",
       "when": {
-        "region": {
-          "rect": {
-            "x": 0.1026,
-            "y": 0.3478,
-            "width": 0.7949,
-            "height": 0.4348
+        "all": [
+          {
+            "region": {
+              "rect": {
+                "x": 0.1026,
+                "y": 0.3478,
+                "width": 0.7949,
+                "height": 0.4348
+              },
+              "rgb": [
+                33,
+                246,
+                93
+              ],
+              "tolerance": 12,
+              "minPixels": 30
+            }
           },
-          "rgb": [
-            33,
-            246,
-            93
-          ],
-          "tolerance": 12,
-          "minPixels": 30
-        }
+          {
+            "pixel": {
+              "point": {
+                "x": 0.1808,
+                "y": 0.2848
+              },
+              "rgb": [
+                254,
+                220,
+                78
+              ],
+              "tolerance": 12
+            }
+          },
+          {
+            "pixel": {
+              "point": {
+                "x": 0.8244,
+                "y": 0.2848
+              },
+              "rgb": [
+                255,
+                69,
+                29
+              ],
+              "tolerance": 12
+            }
+          }
+        ]
       },
       "do": {
         "click": {
@@ -160,9 +134,36 @@
       "id": "close-market",
       "name": "Close market",
       "enabled": true,
-      "screen": "market",
       "when": {
         "all": [
+          {
+            "pixel": {
+              "point": {
+                "x": 0.8244,
+                "y": 0.2848
+              },
+              "rgb": [
+                255,
+                69,
+                29
+              ],
+              "tolerance": 12
+            }
+          },
+          {
+            "pixel": {
+              "point": {
+                "x": 0.1808,
+                "y": 0.2848
+              },
+              "rgb": [
+                254,
+                220,
+                78
+              ],
+              "tolerance": 12
+            }
+          },
           {
             "pixel": {
               "point": {
@@ -192,8 +193,17 @@
       "then": {
         "waitUntil": {
           "check": {
-            "screen": {
-              "id": "city"
+            "pixel": {
+              "point": {
+                "x": 0.0885,
+                "y": 0.9457
+              },
+              "rgb": [
+                200,
+                84,
+                15
+              ],
+              "tolerance": 12
             }
           },
           "timeoutMs": 3000
@@ -205,7 +215,6 @@
       "id": "open-goals",
       "name": "Open goals (notification)",
       "enabled": true,
-      "screen": "city",
       "when": {
         "all": [
           {
@@ -218,6 +227,20 @@
                 239,
                 49,
                 19
+              ],
+              "tolerance": 12
+            }
+          },
+          {
+            "pixel": {
+              "point": {
+                "x": 0.0885,
+                "y": 0.9457
+              },
+              "rgb": [
+                200,
+                84,
+                15
               ],
               "tolerance": 12
             }
@@ -245,7 +268,6 @@
       "id": "quest-level-up",
       "name": "Quest level up",
       "enabled": false,
-      "screen": null,
       "when": {
         "all": [
           {

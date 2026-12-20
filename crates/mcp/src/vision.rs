@@ -109,11 +109,8 @@ impl View {
     }
 
     /// Each rule's pixel points (crosses) and region areas (boxes), numbered
-    /// by the rule's position in the profile; screens are drawn unnumbered.
+    /// by the rule's position in the profile.
     pub fn draw_checks(&mut self, profile: &RuleProfile) {
-        for screen in &profile.screens {
-            self.draw_check(&screen.check, None, [255, 255, 255]);
-        }
         for (i, rule) in profile.rules.iter().enumerate() {
             let colour = if rule.enabled {
                 [255, 0, 255]
@@ -162,7 +159,7 @@ impl View {
                 }
             }
             Check::Not(inner) => self.draw_check(inner, number, rgb),
-            Check::Template { .. } | Check::Screen { .. } => {}
+            Check::Template { .. } => {}
         }
     }
 

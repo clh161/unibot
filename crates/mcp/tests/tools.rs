@@ -106,8 +106,6 @@ async fn lists_the_tools_with_safety_hints() {
         "delete_rule",
         "set_rules_enabled",
         "reorder_rules",
-        "upsert_screen",
-        "delete_screen",
         "validate_profile",
         "list_backups",
         "restore_backup",
@@ -123,6 +121,7 @@ async fn lists_the_tools_with_safety_hints() {
     ] {
         assert!(names.contains(&name), "missing {name}: {names:?}");
     }
+    assert!(!names.contains(&"upsert_screen") && !names.contains(&"delete_screen"));
     assert!(!names.iter().any(|n| n.contains("click")), "{names:?}");
     let hint = |name: &str| {
         tools
@@ -136,6 +135,7 @@ async fn lists_the_tools_with_safety_hints() {
     // The rule tool's input describes the rule format itself.
     let upsert = tools.iter().find(|t| t.name == "upsert_rule").unwrap();
     let schema = serde_json::to_string(&upsert.input_schema).unwrap();
+    assert!(!schema.contains("\"screen\""));
     assert!(
         schema.contains("minPixels") && schema.contains("expectedRevision"),
         "{schema}"
@@ -284,57 +284,6 @@ async fn bad_rules_and_unknown_profiles_are_refused() {
         .await;
     assert_eq!(valid["valid"], true);
     assert!(valid["skipped"][0].as_str().unwrap().contains("used twice"));
-    h.finish().await;
-}
-
-#[tokio::test]
-async fn screens_in_use_cannot_be_deleted() {
-    let h = Harness::new("screens").await;
-    let mut rev = h.revision("my-game").await;
-    let screen = json!({"id": "home", "name": "Home", "check": {"pixel": {"point": {"x": 0.1, "y": 0.1}, "rgb": [1, 2, 3]}}});
-    rev = h
-        .ok(
-            "upsert_screen",
-            json!({"key": "my-game", "screen": screen, "expectedRevision": rev}),
-        )
-        .await["revision"]
-        .as_str()
-        .unwrap()
-        .into();
-    let mut rule = pixel_rule("a", true);
-    rule["screen"] = json!("home");
-    rev = h
-        .ok(
-            "upsert_rule",
-            json!({"key": "my-game", "rule": rule, "expectedRevision": rev}),
-        )
-        .await["revision"]
-        .as_str()
-        .unwrap()
-        .into();
-    let error = h
-        .call(
-            "delete_screen",
-            json!({"key": "my-game", "id": "home", "expectedRevision": rev}),
-        )
-        .await
-        .unwrap_err();
-    assert!(error.contains("still used by a"), "{error}");
-    rev = h
-        .ok(
-            "delete_rule",
-            json!({"key": "my-game", "id": "a", "expectedRevision": rev}),
-        )
-        .await["revision"]
-        .as_str()
-        .unwrap()
-        .into();
-    h.ok(
-        "delete_screen",
-        json!({"key": "my-game", "id": "home", "expectedRevision": rev}),
-    )
-    .await;
-    assert!(h.store.profile("my-game", "").unwrap().screens.is_empty());
     h.finish().await;
 }
 

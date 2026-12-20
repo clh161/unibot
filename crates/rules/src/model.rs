@@ -1,17 +1,17 @@
 //! The rule file format. A profile is plain JSON so it can be built in the
 //! panel, backed up and diffed. Every coordinate is a fraction (0–1) of the
 //! game window, so rules survive window resizes.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use unibot_core::{Point, Rect};
 
 pub(crate) const MAX_TEMPLATE_SIDE: u32 = 1024;
 
 /// A profile's rule file. Rules are checked top to bottom on every frame and
 /// the first rule whose checks pass is clicked, so order is priority.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleProfile {
     pub name: String,
@@ -20,18 +20,7 @@ pub struct RuleProfile {
     #[serde(default)]
     pub reference_size: Option<[u32; 2]>,
     #[serde(default)]
-    pub screens: Vec<Screen>,
-    #[serde(default)]
     pub rules: Vec<Rule>,
-}
-
-/// A named page or popup, such as a game's city screen, reusable by many rules.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Screen {
-    pub id: String,
-    pub name: String,
-    pub check: Check,
 }
 
 /// A test on the current frame. Colours are `[r, g, b]` and pass when every
@@ -74,8 +63,6 @@ pub enum Check {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
-    /// Another named screen must be showing.
-    Screen { id: String },
     /// Every check passes.
     All(Vec<Check>),
     /// At least one check passes.
@@ -86,6 +73,7 @@ pub enum Check {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct Rule {
     /// Unique within the profile; lowercase letters, digits and dashes are safest.
     pub id: String,
@@ -93,9 +81,6 @@ pub struct Rule {
     /// Disabled rules are kept but never fire.
     #[serde(default = "yes")]
     pub enabled: bool,
-    /// Only consider this rule while this screen is showing.
-    #[serde(default)]
-    pub screen: Option<String>,
     /// The checks that must pass for the rule to fire. Usually `{"all": [...]}`.
     pub when: Check,
     /// What to do when it fires.
@@ -175,15 +160,13 @@ impl RuleProfile {
     }
 
     /// The part of this profile the engine can run while the user is still
-    /// editing: screens and rules with no checks yet, and rules that fail
+    /// editing: rules with no checks yet, and rules that fail
     /// validation on their own, are left out. Returns why each rule was skipped.
     pub fn runnable(&self) -> Result<(Self, Vec<String>)> {
         let mut base = Self {
             rules: Vec::new(),
             ..self.clone()
         };
-        base.screens.retain(|screen| !is_empty_group(&screen.check));
-        base.validate()?;
         let mut skipped = Vec::new();
         let mut rules = Vec::new();
         for rule in &self.rules {
@@ -209,22 +192,8 @@ impl RuleProfile {
         Ok((base, skipped))
     }
 
-    /// Reject files the engine could not run safely: duplicate ids, unknown
-    /// screens, screens that refer to themselves, and points outside the window.
+    /// Reject files the engine could not run safely: duplicate ids and invalid checks.
     pub fn validate(&self) -> Result<()> {
-        let mut screens = HashMap::new();
-        for screen in &self.screens {
-            ensure!(
-                screens.insert(screen.id.as_str(), &screen.check).is_none(),
-                "screen id `{}` is used twice",
-                screen.id
-            );
-        }
-        for screen in &self.screens {
-            validate_check(&screen.check, &screens)?;
-            let mut path = vec![screen.id.as_str()];
-            no_cycle(&screen.check, &screens, &mut path)?;
-        }
         let mut ids = HashSet::new();
         for rule in &self.rules {
             ensure!(
@@ -232,14 +201,7 @@ impl RuleProfile {
                 "rule id `{}` is used twice",
                 rule.id
             );
-            if let Some(id) = &rule.screen {
-                ensure!(
-                    screens.contains_key(id.as_str()),
-                    "rule `{}` uses unknown screen `{id}`",
-                    rule.id
-                );
-            }
-            validate_check(&rule.when, &screens)?;
+            validate_check(&rule.when)?;
             match &rule.action {
                 RuleAction::Click {
                     target: Target::Fixed(point),
@@ -253,7 +215,7 @@ impl RuleProfile {
                 ),
             }
             if let After::WaitUntil { check, .. } = &rule.then {
-                validate_check(check, &screens)?;
+                validate_check(check)?;
             }
         }
         Ok(())
@@ -290,7 +252,7 @@ fn positional<'a>(check: &'a Check, id: &str) -> Option<&'a Check> {
     }
 }
 
-fn validate_check(check: &Check, screens: &HashMap<&str, &Check>) -> Result<()> {
+fn validate_check(check: &Check) -> Result<()> {
     match check {
         Check::Pixel { point, .. } => point.validate(),
         Check::Region { rect, .. } => rect.validate(),
@@ -305,41 +267,14 @@ fn validate_check(check: &Check, screens: &HashMap<&str, &Check>) -> Result<()> 
             );
             Ok(())
         }
-        Check::Screen { id } => {
-            ensure!(screens.contains_key(id.as_str()), "unknown screen `{id}`");
-            Ok(())
-        }
         Check::All(checks) | Check::Any(checks) => {
             ensure!(
                 !checks.is_empty(),
                 "an all/any group needs at least one check"
             );
-            checks.iter().try_for_each(|c| validate_check(c, screens))
+            checks.iter().try_for_each(validate_check)
         }
-        Check::Not(inner) => validate_check(inner, screens),
-    }
-}
-
-fn no_cycle<'a>(
-    check: &'a Check,
-    screens: &HashMap<&'a str, &'a Check>,
-    path: &mut Vec<&'a str>,
-) -> Result<()> {
-    match check {
-        Check::Screen { id } => {
-            if path.contains(&id.as_str()) {
-                bail!("screen `{}` refers back to itself", path[0]);
-            }
-            path.push(id);
-            no_cycle(screens[id.as_str()], screens, path)?;
-            path.pop();
-            Ok(())
-        }
-        Check::All(checks) | Check::Any(checks) => {
-            checks.iter().try_for_each(|c| no_cycle(c, screens, path))
-        }
-        Check::Not(inner) => no_cycle(inner, screens, path),
-        Check::Pixel { .. } | Check::Region { .. } | Check::Template { .. } => Ok(()),
+        Check::Not(inner) => validate_check(inner),
     }
 }
 
@@ -351,6 +286,6 @@ fn has_search(check: &Check) -> bool {
     match check {
         Check::Region { .. } | Check::Template { .. } => true,
         Check::All(checks) | Check::Any(checks) => checks.iter().any(has_search),
-        Check::Pixel { .. } | Check::Screen { .. } | Check::Not(_) => false,
+        Check::Pixel { .. } | Check::Not(_) => false,
     }
 }

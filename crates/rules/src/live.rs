@@ -7,7 +7,7 @@ use unibot_core::{Action, Decision, GameModule, Observation};
 /// The rules the bot will run for `key`: the saved file without rules that are
 /// still unfinished. Also returns why rules were skipped.
 pub fn runnable(store: &RuleStore, key: &str) -> Result<(RuleProfile, Vec<String>)> {
-    let empty = r#"{"name":"","screens":[],"rules":[]}"#;
+    let empty = r#"{"name":"","rules":[]}"#;
     let (profile, skipped) = store.profile(key, empty)?.runnable()?;
     ensure!(
         profile.rules.iter().any(|rule| rule.enabled),
