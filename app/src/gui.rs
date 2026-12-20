@@ -91,18 +91,77 @@ fn enter_app_bundle() -> Result<()> {
     // Every profile shares one app identity, so macOS permissions and the
     // panel layout apply whichever game is selected. Dev builds are
     // "Unibot Dev.app" with their own identifier (see `identity`).
-    let contents = directory.join(format!("{}.app/Contents", identity::NAME));
-    let binaries = contents.join("MacOS");
-    fs::create_dir_all(&binaries).context("Cannot prepare Unibot.app")?;
-    fs::write(contents.join("Info.plist"), identity::info_plist())?;
-    let bundled = binaries.join("unibot");
-    let staging = binaries.join(format!(".unibot-{}.tmp", std::process::id()));
-    fs::copy(&executable, &staging).context("Cannot prepare control-panel executable")?;
-    fs::rename(&staging, &bundled).context("Cannot update control-panel executable")?;
+    let app = directory.join(format!("{}.app", identity::NAME));
+    let bundled = app.join("Contents/MacOS/unibot");
+    if !identity::RELEASE
+        && let Some(cert) = option_env!("UNIBOT_DEV_CERT")
+    {
+        install_signed_dev(&executable, &app, cert)?;
+    } else {
+        let binaries = app.join("Contents/MacOS");
+        fs::create_dir_all(&binaries).context("Cannot prepare Unibot.app")?;
+        fs::write(app.join("Contents/Info.plist"), identity::info_plist())?;
+        let staging = binaries.join(format!(".unibot-{}.tmp", std::process::id()));
+        fs::copy(&executable, &staging).context("Cannot prepare control-panel executable")?;
+        fs::rename(&staging, &bundled).context("Cannot update control-panel executable")?;
+    }
     let error = Command::new(&bundled)
         .args(std::env::args_os().skip(1))
         .exec();
     Err(error).context("Cannot start Unibot.app")
+}
+
+/// Sign a complete sibling bundle before swapping it into place. A missing
+/// key or cancelled Keychain prompt must leave the last signed build usable.
+#[cfg(target_os = "macos")]
+fn install_signed_dev(
+    executable: &std::path::Path,
+    app: &std::path::Path,
+    cert: &str,
+) -> Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use std::process::Command;
+
+    let stage = app.with_file_name(format!(".unibot-{}.app", std::process::id()));
+    fs::create_dir(&stage).context("Cannot stage Unibot Dev")?;
+    let result = (|| -> Result<()> {
+        let contents = stage.join("Contents");
+        fs::create_dir_all(contents.join("MacOS"))?;
+        fs::write(contents.join("Info.plist"), identity::info_plist())?;
+        fs::copy(executable, contents.join("MacOS/unibot"))?;
+        for args in [
+            &["--force", "--sign", cert, "--timestamp=none"][..],
+            &["--verify", "--strict"][..],
+        ] {
+            let output = Command::new("/usr/bin/codesign")
+                .args(args)
+                .arg(&stage)
+                .output()
+                .context("Cannot run macOS codesign")?;
+            anyhow::ensure!(
+                output.status.success(),
+                "Cannot sign or verify Unibot Dev. Check .tools/unibot-dev-signing and Keychain. {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        if app.try_exists()? {
+            anyhow::ensure!(
+                app.join("Contents/MacOS/unibot").is_file(),
+                "Unexpected bundle at {}",
+                app.display()
+            );
+            renameat_with(CWD, &stage, CWD, app, RenameFlags::EXCHANGE)
+                .context("Cannot replace Unibot Dev")?;
+        } else {
+            fs::rename(&stage, app)?;
+        }
+        Ok(())
+    })();
+    // After an exchange this is the previous generated bundle.
+    if stage.exists() {
+        fs::remove_dir_all(&stage).context("Cannot clean up the Unibot Dev staging bundle")?;
+    }
+    result
 }
 
 /// Windows needs no bundle: the executable carries its own icon and name.
@@ -831,6 +890,28 @@ fn set_window_icon(app: &tauri::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn failed_dev_signing_preserves_the_installed_bundle() {
+        let root = std::env::temp_dir().join(format!("unibot-sign-test-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let app = root.join("Unibot Dev.app");
+        let binary = app.join("Contents/MacOS/unibot");
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "previous build").unwrap();
+        let replacement = root.join("new-build");
+        fs::write(&replacement, "replacement").unwrap();
+        let result = install_signed_dev(
+            &replacement,
+            &app,
+            "0000000000000000000000000000000000000000",
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&binary).unwrap(), "previous build");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn state(preview: bool) -> PanelState {
         PanelState {
