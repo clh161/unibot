@@ -36,12 +36,6 @@ fn unfinished_rules_are_saved_but_skipped_when_running() {
             "when": {"all": []}, "do": {"click": {"target": {"fixed": {"x": 0.5, "y": 0.5}}}},
             "then": "nothing", "cooldownMs": 0
         }));
-    profile["screens"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!({
-            "id": "screen-new", "name": "New screen", "check": {"all": []}
-        }));
     let json = profile.to_string();
     let skipped = store.save_text("sample-game", &json).unwrap();
     assert_eq!(skipped, vec!["New rule: no checks yet".to_string()]);
@@ -53,12 +47,6 @@ fn unfinished_rules_are_saved_but_skipped_when_running() {
     );
     let (runnable, _) = saved.runnable().unwrap();
     assert!(runnable.rules.iter().all(|rule| rule.id != "rule-new"));
-    assert!(
-        runnable
-            .screens
-            .iter()
-            .all(|screen| screen.id != "screen-new")
-    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -200,7 +188,7 @@ fn a_new_profile_starts_from_an_empty_rule_file() {
     assert!(store.modified("new-game").is_some());
     let saved = store.profile("new-game", "{}").unwrap();
     assert_eq!(saved.name, "New game");
-    assert!(saved.rules.is_empty() && saved.screens.is_empty());
+    assert!(saved.rules.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -599,7 +587,7 @@ fn large_templates_save_reload_and_match_at_the_size_limit() {
     let (store, dir) = temp_store("large-template");
     for (width, height) in [(1024, 32), (32, 1024), (1025, 32), (32, 1025)] {
         let mut profile = RuleProfile::from_json(SAMPLE).unwrap();
-        profile.screens[0].check = Check::Template {
+        profile.rules[0].when = Check::Template {
             width,
             height,
             rgb: vec![120; (width * height * 3) as usize],
@@ -608,14 +596,14 @@ fn large_templates_save_reload_and_match_at_the_size_limit() {
         };
         let json = profile.to_json().unwrap();
         if width.max(height) > 1024 {
-            assert!(store.save_text("icons", &json).is_err());
+            assert!(!store.save_text("icons", &json).unwrap().is_empty());
             continue;
         }
         assert!(store.save_text("icons", &json).unwrap().is_empty());
         let saved = store.profile("icons", "{}").unwrap();
         assert_eq!(saved, profile);
         let frame = RgbaImage::from_pixel(width, height, Rgba([120, 120, 120, 255]));
-        let result = FrameEvaluator::new(&frame, &saved).check(&saved.screens[0].check);
+        let result = FrameEvaluator::new(&frame).check(&saved.rules[0].when);
         assert_eq!(result.found, Some(unibot_core::Point::new(0.5, 0.5)));
     }
     std::fs::remove_dir_all(dir).unwrap();

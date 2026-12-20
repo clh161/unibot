@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { backend, isMock, isStale, type Profile } from "../backend";
 import {
-  MAX_TEMPLATE_SIDE, checkItems, clickChoices, clickFrom, clickIndex, withIds, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, DEFAULT_WAIT_MS, parseHex, reshapeRect, withColor, withRect, round4, uid, ruleVerdict, screenVerdict,
+  MAX_TEMPLATE_SIDE, checkItems, clickChoices, clickFrom, clickIndex, withIds, colorAt, enginePick, evaluate, evaluateRule, explainCheck, explainRule, starterProfile, toleranceFix, hex, newRule, DEFAULT_WAIT_MS, parseHex, reshapeRect, withColor, withRect, round4, ruleVerdict,
   type Template, type After, type Check, type Handle, type Rect, type Frame, type Outcome, type Pt, type RGB, type Rule, type RuleProfile, type RuleResult,
 } from "./model";
 import { SNAP_H, SNAP_W, blankSnapshot, decodeSnapshot, sampleSnapshots, type Snapshot } from "./snapshots";
@@ -9,7 +9,6 @@ import "./rules.css";
 
 /** "area" redraws the focused region's area; "color" re-picks the focused check's colour from the snapshot. */
 type Tool = "template" | "pick" | "region" | "target" | "color" | "area" | null;
-type Sel = { kind: "rule" | "screen"; id: string };
 
 /**
  * Two-step confirm for destructive buttons. The macOS webview ignores
@@ -93,7 +92,7 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
   };
   const [save, setSave] = useState<{ error?: string; skipped: string[] }>({ skipped: [] });
   const reset = useArm();
-  const [sel, setSel] = useState<Sel>({ kind: "rule", id: initial.rules[0]?.id ?? "" });
+  const [sel, setSel] = useState<string>(initial.rules[0]?.id ?? "");
   const [focus, setFocus] = useState<number | null>(null);
   const [tool, setTool] = useState<Tool>(null);
   const [showJson, setShowJson] = useState(false);
@@ -247,24 +246,17 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
   const snap = snapshots.find((s) => s.id === snapId) ?? snapshots[0];
   const frame = snap.frame;
   const winner = enginePick(frame, profile);
-  const rule = sel.kind === "rule" ? profile.rules.find((r) => r.id === sel.id) : undefined;
-  const screen = sel.kind === "screen" ? profile.screens.find((s) => s.id === sel.id) : undefined;
-  const items: Check[] = rule ? checkItems(rule.when) : screen ? checkItems(screen.check) : [];
+  const rule = profile.rules.find((r) => r.id === sel);
+  const items: Check[] = rule ? checkItems(rule.when) : [];
 
   const updateRule = (id: string, f: (r: Rule) => Rule) =>
     setProfile((p) => ({ ...p, rules: p.rules.map((r) => (r.id === id ? f(r) : r)) }));
   const setItems = (next: Check[]) => {
     if (rule) updateRule(rule.id, (r) => ({ ...r, when: { all: next } }));
-    if (screen) {
-      setProfile((p) => ({
-        ...p,
-        screens: p.screens.map((s) => (s.id === screen.id ? { ...s, check: { all: next } } : s)),
-      }));
-    }
   };
   const addItem = (c: Check) => {
     // Pixels and regions get an id so "Click where found" can name them.
-    const next = rule ? withIds([...items, c]) : [...items, c];
+    const next = withIds([...items, c]);
     setItems(next);
     setFocus(items.length);
     // A rule's first region usually means "click that thing wherever it is".
@@ -281,7 +273,7 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
     setTool(null);
   };
 
-  const select = (next: Sel) => {
+  const select = (next: string) => {
     setSel(next);
     setFocus(null);
     setTool(null);
@@ -311,12 +303,12 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
           <button className="chip-btn" onClick={() => setShowJson(true)}>JSON</button>
           <button
             className={"chip-btn" + (reset.armed ? " danger-armed" : "")}
-            title="Remove every rule and screen from this profile"
+            title="Remove every rule from this profile"
             onClick={() =>
               reset.press("reset", () => {
                 const p = starterProfile(owner);
                 setProfile(p);
-                select({ kind: "rule", id: p.rules[0]?.id ?? "" });
+                select(p.rules[0]?.id ?? "");
               })
             }
           >
@@ -341,7 +333,6 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
             profile={profile}
             current={snap.id}
             onPick={setSnapId}
-            sel={sel}
             capturing={capturing}
             onCapture={capture}
             onDelete={removeSnapshot}
@@ -383,29 +374,11 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
               update={(f) => updateRule(rule.id, f)}
               remove={() => {
                 setProfile((p) => ({ ...p, rules: p.rules.filter((r) => r.id !== rule.id) }));
-                select({ kind: "rule", id: profile.rules.find((r) => r.id !== rule.id)?.id ?? "" });
+                select(profile.rules.find((r) => r.id !== rule.id)?.id ?? "");
               }}
             />
           )}
-          {screen && (
-            <ScreenEditor
-              screenId={screen.id}
-              profile={profile}
-              frame={frame}
-              snapshots={snapshots}
-              snapId={snap.id}
-              onSnap={setSnapId}
-              items={items}
-              focus={focus}
-              setFocus={setFocus}
-              setItems={setItems}
-              tool={tool}
-              setTool={setTool}
-              setProfile={setProfile}
-              onRemoved={() => select({ kind: "rule", id: profile.rules[0]?.id ?? "" })}
-            />
-          )}
-          {!rule && !screen && <div className="empty">Pick a rule or screen on the left, or add one.</div>}
+          {!rule && <div className="empty">Pick a rule on the left, or add one.</div>}
         </div>
       </div>
 
@@ -432,14 +405,14 @@ function Editor({ owner, initial, initialRevision }: { owner: Profile; initial: 
   );
 }
 
-/* ---------- left column: rules + screens ---------- */
+/* ---------- left column: rules ---------- */
 
 function RuleList(props: {
   profile: RuleProfile;
   frame: Frame;
   winner: string | null;
-  sel: Sel;
-  onSelect: (s: Sel) => void;
+  sel: string;
+  onSelect: (s: string) => void;
   setProfile: (f: (p: RuleProfile) => RuleProfile) => void;
 }) {
   const { profile, frame, winner, sel, onSelect, setProfile } = props;
@@ -460,7 +433,7 @@ function RuleList(props: {
           onClick={() => {
             const r = newRule(profile);
             setProfile((p) => ({ ...p, rules: [r, ...p.rules] }));
-            onSelect({ kind: "rule", id: r.id });
+            onSelect(r.id);
           }}
         >
           + Rule
@@ -470,16 +443,16 @@ function RuleList(props: {
         {profile.rules.map((r, i) => {
           const res = evaluateRule(frame, r, profile);
           const state = !r.enabled ? "off" : r.id === winner ? "win" : res.status === "match" ? "match" : "idle";
-          const scr = profile.screens.find((s) => s.id === r.screen);
+          const count = checkItems(r.when).length;
           return (
-            <li key={r.id} className={"rule-row " + state + (sel.kind === "rule" && sel.id === r.id ? " selected" : "")}>
-              <button className="rule-main" onClick={() => onSelect({ kind: "rule", id: r.id })}>
+            <li key={r.id} className={"rule-row " + state + (sel === r.id ? " selected" : "")}>
+              <button className="rule-main" onClick={() => onSelect(r.id)}>
                 <span className="idx">{i + 1}</span>
                 <span className={"state-dot " + state} title={state === "win" ? "Would click now" : explainRule(frame, r, profile)} />
                 <span className="rule-text">
                   <span className="rule-name">{r.name}</span>
                   <span className="rule-sub">
-                    {scr ? scr.name : "Any screen"}
+                    {count} {count === 1 ? "check" : "checks"}
                     {r.cooldownMs > 0 && ` · every ${fmtMs(r.cooldownMs)}`}
                     {state === "win" && <b className="win-tag"> · clicks now</b>}
                   </span>
@@ -498,36 +471,6 @@ function RuleList(props: {
         })}
       </ol>
 
-      <div className="section-head screens-head">
-        <span className="eyebrow">Screens</span>
-        <button
-          className="chip-btn"
-          onClick={() => {
-            const id = uid("screen", profile.screens.map((s) => s.id));
-            setProfile((p) => ({ ...p, screens: [...p.screens, { id, name: "New screen", check: { all: [] } }] }));
-            onSelect({ kind: "screen", id });
-          }}
-        >
-          + Screen
-        </button>
-      </div>
-      <ul className="screen-list">
-        {profile.screens.map((s) => {
-          const on = checkItems(s.check).length > 0 && evaluate(frame, s.check, profile).passed;
-          return (
-            <li key={s.id}>
-              <button
-                className={"screen-row" + (sel.kind === "screen" && sel.id === s.id ? " selected" : "")}
-                onClick={() => onSelect({ kind: "screen", id: s.id })}
-              >
-                <span className={"state-dot " + (on ? "match" : "idle")} />
-                <span className="rule-name">{s.name}</span>
-                <span className="rule-sub">{on ? "showing" : "not showing"}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
     </aside>
   );
 }
@@ -539,7 +482,6 @@ function SnapshotStrip(props: {
   profile: RuleProfile;
   current: string;
   onPick: (id: string) => void;
-  sel: Sel;
   capturing: boolean;
   onCapture: () => void;
   onDelete: (id: string) => void;
@@ -966,14 +908,12 @@ interface CheckListProps {
   setItems: (c: Check[]) => void;
   tool: Tool;
   setTool: (t: Tool) => void;
-  exclude?: string;
   /** The check "Click where found" clicks, marked on its card. */
   clicked?: number | null;
 }
 
-function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, setTool, exclude, clicked }: CheckListProps) {
+function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, setTool, clicked }: CheckListProps) {
   const replace = (i: number, c: Check) => setItems(items.map((x, j) => (j === i ? c : x)));
-  const screens = profile.screens.filter((s) => s.id !== exclude);
   return (
     <div className="check-list">
       {items.length === 0 && (
@@ -996,7 +936,6 @@ function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, set
             setItems(items.filter((_, j) => j !== i));
             setFocus(null);
           }}
-          screens={screens}
           frame={frame}
           profile={profile}
           picking={tool === "color" && focus === i}
@@ -1017,9 +956,6 @@ function CheckList({ items, profile, frame, focus, setFocus, setItems, tool, set
         <button className={"chip-btn" + (tool === "pick" ? " on" : "")} onClick={() => setTool(tool === "pick" ? null : "pick")}>+ Pixel</button>
         <button className={"chip-btn" + (tool === "region" ? " on" : "")} onClick={() => setTool(tool === "region" ? null : "region")}>+ Region</button>
         <button className={"chip-btn" + (tool === "template" ? " on" : "")} onClick={() => setTool(tool === "template" ? null : "template")}>+ Image</button>
-        {screens.length > 0 && (
-          <button className="chip-btn" onClick={() => setItems([...items, { screen: { id: screens[0].id } }])}>+ Screen</button>
-        )}
       </div>
     </div>
   );
@@ -1035,7 +971,6 @@ function CheckRow(props: {
   onFocus: () => void;
   onChange: (c: Check) => void;
   onRemove: () => void;
-  screens: { id: string; name: string }[];
   frame: Frame;
   profile: RuleProfile;
   picking: boolean;
@@ -1043,7 +978,7 @@ function CheckRow(props: {
   redrawing: boolean;
   onRedraw: () => void;
 }) {
-  const { i, check, outcome, focused, onFocus, onChange, onRemove, screens } = props;
+  const { i, check, outcome, focused, onFocus, onChange, onRemove } = props;
   const why = explainCheck(props.frame, check, props.profile);
   const fix = toleranceFix(props.frame, check);
   const geo = useGeo();
@@ -1128,19 +1063,6 @@ function CheckRow(props: {
           </>
         )}
       </>
-    );
-  } else if ("screen" in base) {
-    body = (
-      <div className="check-top">
-        <span className="swatch big screen-swatch">▣</span>
-        <span className="check-title">
-          <b>{i + 1}</b> {inverted ? "Screen is NOT" : "Screen is"}
-          <select value={base.screen.id} onClick={(e) => e.stopPropagation()} onChange={(e) => onChange(wrap({ screen: { id: e.target.value } }))}>
-            {screens.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </select>
-        </span>
-        {pass}
-      </div>
     );
   } else {
     body = (
@@ -1314,14 +1236,6 @@ function RuleEditor(props: {
             : `✗ Does not fire on this snapshot: ${explainRule(frame, rule, profile)}.`}
       </div>
 
-      <label className="field">
-        <span className="eyebrow">Only on screen</span>
-        <select value={rule.screen ?? ""} onChange={(e) => update((r) => ({ ...r, screen: e.target.value || null }))}>
-          <option value="">Any screen</option>
-          {profile.screens.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
-      </label>
-
       <div className="block">
         <span className="eyebrow">When all of these match</span>
         <CheckList {...props} clicked={clicked} />
@@ -1405,12 +1319,11 @@ function RuleEditor(props: {
               const k = e.target.value;
               if (k === "nothing") setThen("nothing");
               else if (k === "wait") setThen({ wait: { ms: DEFAULT_WAIT_MS } });
-              else setThen({ waitUntil: { check: { screen: { id: profile.screens[0]?.id ?? "" } }, timeoutMs: 3000 } });
             }}
           >
             <option value="nothing">Keep watching</option>
             <option value="wait">Wait</option>
-            <option value="waitUntil" disabled={profile.screens.length === 0}>Wait until screen shows</option>
+            {thenKind === "waitUntil" && <option value="waitUntil">Wait for checks (JSON)</option>}
           </select>
           {then !== "nothing" && "wait" in then && (
             <label className="field inline">
@@ -1420,12 +1333,6 @@ function RuleEditor(props: {
           )}
           {then !== "nothing" && "waitUntil" in then && (
             <>
-              <select
-                value={"screen" in then.waitUntil.check ? then.waitUntil.check.screen.id : ""}
-                onChange={(e) => setThen({ waitUntil: { ...then.waitUntil, check: { screen: { id: e.target.value } } } })}
-              >
-                {profile.screens.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
               <label className="field inline">
                 max
                 <input
@@ -1471,67 +1378,6 @@ function RuleEditor(props: {
   );
 }
 
-function ScreenEditor(props: {
-  screenId: string;
-  profile: RuleProfile;
-  frame: Frame;
-  snapshots: Snapshot[];
-  snapId: string;
-  onSnap: (id: string) => void;
-  items: Check[];
-  focus: number | null;
-  setFocus: (i: number | null) => void;
-  setItems: (c: Check[]) => void;
-  tool: Tool;
-  setTool: (t: Tool) => void;
-  setProfile: (f: (p: RuleProfile) => RuleProfile) => void;
-  onRemoved: () => void;
-}) {
-  const { profile, screenId, setProfile } = props;
-  const screen = profile.screens.find((s) => s.id === screenId)!;
-  const users = profile.rules.filter((r) => r.screen === screenId);
-  const on = props.items.length > 0 && evaluate(props.frame, screen.check, profile).passed;
-  return (
-    <div className="editor">
-      <div className="editor-head">
-        <input
-          className="name-input"
-          value={screen.name}
-          onChange={(e) => setProfile((p) => ({ ...p, screens: p.screens.map((s) => (s.id === screenId ? { ...s, name: e.target.value } : s)) }))}
-        />
-      </div>
-      <div className={"result " + (on ? "match" : "miss")}>{on ? "✓ This screen is showing on the snapshot." : "✗ Not showing on this snapshot."}</div>
-      <div className="block">
-        <span className="eyebrow">Showing when all of these match</span>
-        <CheckList {...props} exclude={screenId} />
-      </div>
-      <TestBench
-        snapshots={props.snapshots}
-        current={props.snapId}
-        onSnap={props.onSnap}
-        verdict={(s) => screenVerdict(s.frame, screen, profile)}
-      />
-      <div className="block">
-        <span className="eyebrow">Used by</span>
-        <div className="faint">{users.length ? users.map((r) => r.name).join(", ") : "No rules yet"}</div>
-      </div>
-      <div className="editor-foot">
-        <button
-          className="mini danger"
-          disabled={users.length > 0}
-          title={users.length ? "Rules still use this screen" : ""}
-          onClick={() => {
-            setProfile((p) => ({ ...p, screens: p.screens.filter((s) => s.id !== screenId) }));
-            props.onRemoved();
-          }}
-        >
-          Delete screen
-        </button>
-      </div>
-    </div>
-  );
-}
-
 function TestBench(props: { snapshots: Snapshot[]; current: string; onSnap: (id: string) => void; verdict: (s: Snapshot) => { ok: boolean; text: string } }) {
   return (
     <div className="block">
@@ -1570,10 +1416,10 @@ function JsonDialog({ profile, onClose, onApply }: { profile: RuleProfile; onClo
           <button className="chip-btn" onClick={() => navigator.clipboard?.writeText(text)}>Copy</button>
           <button
             className="chip-btn on"
-            onClick={() => {
+            onClick={async () => {
               try {
-                const p = JSON.parse(text) as RuleProfile;
-                if (!Array.isArray(p.rules) || !Array.isArray(p.screens)) throw new Error("Needs rules and screens lists");
+                if (!Array.isArray(JSON.parse(text)?.rules)) throw new Error("Needs a rules list");
+                const p = JSON.parse(await backend.normalizeRules(text)) as RuleProfile;
                 onApply(p);
                 onClose();
               } catch (e) {

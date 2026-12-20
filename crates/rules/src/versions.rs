@@ -69,7 +69,6 @@ pub struct BackupInfo {
     /// When the change that replaced it was made, ms since the Unix epoch.
     pub saved_at_ms: u64,
     pub rules: usize,
-    pub screens: usize,
 }
 
 /// Held while one process reads, checks and writes the store.
@@ -247,7 +246,6 @@ impl RuleStore {
                     .and_then(|t| t.parse().ok())
                     .unwrap_or(0),
                 rules: profile.as_ref().map_or(0, |p| p.rules.len()),
-                screens: profile.as_ref().map_or(0, |p| p.screens.len()),
                 id,
             });
         }

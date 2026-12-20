@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use unibot_core::{Point, Rect};
-use unibot_rules::{Rule, RuleProfile, RuleStore, SavedRules, Screen, SnapshotMeta};
+use unibot_rules::{Rule, RuleProfile, RuleStore, SavedRules, SnapshotMeta};
 
 const INSTRUCTIONS: &str = "Unibot clicks app windows by colour rules. These tools read and edit \
 profiles and rules; they never click. Coordinates are fractions (0-1) of the window. Read a \
@@ -159,7 +159,7 @@ pub struct DeleteProfileArgs {
 #[serde(rename_all = "camelCase")]
 pub struct SaveProfileArgs {
     pub key: String,
-    /// The whole rule file. Replaces every screen and rule.
+    /// The whole rule file. Replaces every rule.
     pub profile: RuleProfile,
     pub expected_revision: String,
 }
@@ -173,15 +173,6 @@ pub struct UpsertRuleArgs {
     /// Place the rule just before this rule id (order is priority). A new rule
     /// without it goes last; a replaced rule keeps its place.
     pub before: Option<String>,
-    pub expected_revision: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct UpsertScreenArgs {
-    pub key: String,
-    /// Replaces the screen with the same id, else is added.
-    pub screen: Screen,
     pub expected_revision: String,
 }
 
@@ -237,7 +228,7 @@ pub struct GetSnapshotArgs {
     #[serde(default)]
     pub grid: bool,
     /// Draw the profile's checks: rule pixels as crosses and regions as boxes,
-    /// numbered by rule position (1 = first); grey = disabled, white = screens.
+    /// numbered by rule position (1 = first); grey = disabled.
     #[serde(default)]
     pub annotate: bool,
     /// Longest side of the picture in pixels (default 800). Smaller costs fewer tokens.
@@ -310,19 +301,7 @@ struct ProfileSummary {
     window_app: String,
     rules: usize,
     enabled_rules: usize,
-    screens: usize,
     revision: String,
-}
-
-/// Where a check refers to a screen, so deleting a screen in use is refused.
-fn uses_screen(check: &unibot_rules::Check, id: &str) -> bool {
-    use unibot_rules::Check;
-    match check {
-        Check::Screen { id: used } => used == id,
-        Check::All(checks) | Check::Any(checks) => checks.iter().any(|c| uses_screen(c, id)),
-        Check::Not(inner) => uses_screen(inner, id),
-        Check::Template { .. } | Check::Pixel { .. } | Check::Region { .. } => false,
-    }
 }
 
 #[tool_router]
@@ -341,7 +320,6 @@ impl UnibotServer {
                 list.push(ProfileSummary {
                     rules: rules.len(),
                     enabled_rules: rules.iter().filter(|r| r.enabled).count(),
-                    screens: profile.as_ref().map_or(0, |p| p.screens.len()),
                     key: p.key,
                     title: p.title,
                     window_app: p.window_app,
@@ -437,7 +415,7 @@ impl UnibotServer {
                     let snapshots = self.store.snapshots(&args.key)?.len();
                     Ok(json!({
                         "wouldDelete": {"key": args.key, "rules": profile.rules.len(),
-                            "screens": profile.screens.len(), "snapshots": snapshots},
+                            "snapshots": snapshots},
                         "confirm": token,
                     }))
                 }
@@ -457,7 +435,7 @@ impl UnibotServer {
     }
 
     #[tool(
-        description = "Replace a profile's whole rule file. Prefer upsert_rule and upsert_screen for small changes.",
+        description = "Replace a profile's whole rule file. Prefer upsert_rule for small changes.",
         annotations(destructive_hint = true, idempotent_hint = true)
     )]
     async fn save_profile(
@@ -574,63 +552,6 @@ impl UnibotServer {
                 let i = rules.iter().position(|r| &r.id == id).unwrap_or_default();
                 profile.rules.push(rules.remove(i));
             }
-            Ok(())
-        }))
-    }
-
-    #[tool(
-        description = "Add a screen (a named check that rules can require), or replace the one with the same id.",
-        annotations(idempotent_hint = true)
-    )]
-    async fn upsert_screen(
-        &self,
-        Parameters(args): Parameters<UpsertScreenArgs>,
-    ) -> Result<CallToolResult, McpError> {
-        reply(self.edit(&args.key, &args.expected_revision, |profile| {
-            let screen = args.screen;
-            match profile.screens.iter_mut().find(|s| s.id == screen.id) {
-                Some(slot) => *slot = screen,
-                None => profile.screens.push(screen),
-            }
-            Ok(())
-        }))
-    }
-
-    #[tool(
-        description = "Delete a screen. Refused while a rule or screen still uses it.",
-        annotations(destructive_hint = true)
-    )]
-    async fn delete_screen(
-        &self,
-        Parameters(args): Parameters<DeleteItemArgs>,
-    ) -> Result<CallToolResult, McpError> {
-        reply(self.edit(&args.key, &args.expected_revision, |profile| {
-            let id = args.id.as_str();
-            let users: Vec<&str> = profile
-                .rules
-                .iter()
-                .filter(|r| {
-                    r.screen.as_deref() == Some(id)
-                        || uses_screen(&r.when, id)
-                        || matches!(&r.then, unibot_rules::After::WaitUntil { check, .. } if uses_screen(check, id))
-                })
-                .map(|r| r.id.as_str())
-                .chain(
-                    profile
-                        .screens
-                        .iter()
-                        .filter(|s| s.id != id && uses_screen(&s.check, id))
-                        .map(|s| s.id.as_str()),
-                )
-                .collect();
-            ensure!(
-                users.is_empty(),
-                "Screen `{id}` is still used by {}",
-                users.join(", ")
-            );
-            let before = profile.screens.len();
-            profile.screens.retain(|s| s.id != id);
-            ensure!(profile.screens.len() < before, "No screen `{id}`");
             Ok(())
         }))
     }
@@ -786,7 +707,7 @@ impl UnibotServer {
     }
 
     #[tool(
-        description = "Test rules on saved snapshots without clicking: per snapshot, the screens showing, which rule would fire first and where, and for each rule that misses why (colour seen vs wanted, pixels matched vs needed). Pass draftProfile to test an edit before saving it.",
+        description = "Test rules on saved snapshots without clicking: per snapshot, which rule would fire first and where, and for each rule that misses why (colour seen vs wanted, pixels matched vs needed). Pass draftProfile to test an edit before saving it.",
         annotations(read_only_hint = true)
     )]
     async fn test_rules(
@@ -906,12 +827,8 @@ impl ServerHandler for UnibotServer {
 const EXAMPLE: &str = r#"{
   "name": "Example",
   "referenceSize": [390, 690],
-  "screens": [
-    {"id": "home", "name": "Home screen",
-     "check": {"pixel": {"point": {"x": 0.09, "y": 0.95}, "rgb": [200, 84, 15], "tolerance": 12}}}
-  ],
   "rules": [
-    {"id": "collect", "name": "Collect reward", "enabled": true, "screen": "home",
+    {"id": "collect", "name": "Collect reward", "enabled": true,
      "when": {"all": [{"region": {"rect": {"x": 0.6, "y": 0.1, "width": 0.3, "height": 0.1},
                                   "rgb": [80, 200, 60], "tolerance": 12, "minPixels": 20, "id": "gem"}}]},
      "do": {"click": {"target": {"found": {"offset": {"x": 0, "y": 0}, "from": "gem"}}}},

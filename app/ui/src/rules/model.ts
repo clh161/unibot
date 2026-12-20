@@ -8,14 +8,12 @@ export interface Rect { x: number; y: number; width: number; height: number }
 // `id` names a pixel or region check so "Click where found" can point at it.
 export type PixelCheck = { pixel: { point: Pt; rgb: RGB; tolerance: number; id?: string } };
 export type RegionCheck = { region: { rect: Rect; rgb: RGB; tolerance: number; minPixels: number; id?: string } };
-export type ScreenCheck = { screen: { id: string } };
 export const MAX_TEMPLATE_SIDE = 1024;
 export type Template = { width: number; height: number; rgb: number[]; tolerance: number; id?: string };
 export type Check =
   | { template: Template }
   | PixelCheck
   | RegionCheck
-  | ScreenCheck
   | { all: Check[] }
   | { any: Check[] }
   | { not: Check };
@@ -28,19 +26,16 @@ export interface Rule {
   id: string;
   name: string;
   enabled: boolean;
-  screen: string | null;
   when: Check;
   do: { click: { target: Target } };
   then: After;
   cooldownMs: number;
 }
 
-export interface Screen { id: string; name: string; check: Check }
 
 export interface RuleProfile {
   name: string;
   referenceSize: [number, number];
-  screens: Screen[];
   rules: Rule[];
 }
 
@@ -48,7 +43,6 @@ export interface RuleProfile {
 export const starterProfile = (p: { title: string }): RuleProfile => ({
   name: p.title,
   referenceSize: [390, 690],
-  screens: [],
   rules: [],
 });
 
@@ -111,7 +105,7 @@ function search(frame: Frame, t: Template): Outcome {
 }
 
 export function evaluate(frame: Frame, check: Check, profile: RuleProfile, depth = 0): Outcome {
-  if (depth > 16) return { passed: false };
+  if (depth > 64) return { passed: false };
   if ("template" in check) {
     const cache = scans.get(frame) ?? new WeakMap<Template, Outcome>();
     scans.set(frame, cache);
@@ -154,11 +148,8 @@ export function evaluate(frame: Frame, check: Check, profile: RuleProfile, depth
       found: { x: (left + ax + 0.5) / frame.width, y: (top + ay + 0.5) / frame.height },
     };
   }
-  if ("screen" in check) {
-    const screen = profile.screens.find((s) => s.id === check.screen.id);
-    return { passed: !!screen && evaluate(frame, screen.check, profile, depth + 1).passed };
-  }
   if ("all" in check) {
+    if (!check.all.length) return { passed: false };
     let found: Pt | undefined;
     for (const c of check.all) {
       const o = evaluate(frame, c, profile, depth + 1);
@@ -222,16 +213,13 @@ export function aim(mask: ArrayLike<number>, w: number, h: number): [number, num
 
 export interface RuleResult {
   /** Why the rule does or does not fire on this frame. */
-  status: "disabled" | "off-screen" | "no-match" | "no-target" | "match";
+  status: "disabled" | "no-match" | "no-target" | "match";
   target?: Pt;
   found?: Pt;
 }
 
 export function evaluateRule(frame: Frame, rule: Rule, profile: RuleProfile): RuleResult {
   if (!rule.enabled) return { status: "disabled" };
-  if (rule.screen && !evaluate(frame, { screen: { id: rule.screen } }, profile).passed) {
-    return { status: "off-screen" };
-  }
   if (checkItems(rule.when).length === 0) return { status: "no-match" };
   const outcome = evaluate(frame, rule.when, profile);
   if (!outcome.passed) return { status: "no-match" };
@@ -338,10 +326,6 @@ export function explainCheck(frame: Frame, check: Check, profile: RuleProfile): 
     if (inverted) return `the colour is present (${inner.count ?? 0} px)`;
     return `found ${inner.count ?? 0} px within ±${tolerance}, needs ${minPixels}`;
   }
-  if ("screen" in base) {
-    const name = profile.screens.find((s) => s.id === base.screen.id)?.name ?? base.screen.id;
-    return inverted ? `screen "${name}" is showing` : `screen "${name}" is not showing`;
-  }
   return "group check does not match";
 }
 
@@ -362,10 +346,6 @@ export function explainRule(frame: Frame, rule: Rule, profile: RuleProfile): str
       return "matches";
     case "disabled":
       return "rule is off";
-    case "off-screen": {
-      const name = profile.screens.find((s) => s.id === rule.screen)?.name ?? rule.screen;
-      return `screen "${name}" is not showing`;
-    }
     case "no-target":
       return res.found || "fixed" in rule.do.click.target
         ? "matched, but the click point is outside the window"
@@ -397,12 +377,6 @@ export function ruleVerdict(frame: Frame, rule: Rule, profile: RuleProfile): { o
   };
 }
 
-/** One row of a screen's "Test on every snapshot" list. An empty screen never shows. */
-export function screenVerdict(frame: Frame, screen: Screen, profile: RuleProfile): { ok: boolean; text: string } {
-  const ok = checkItems(screen.check).length > 0 && evaluate(frame, screen.check, profile).passed;
-  return { ok, text: ok ? "showing" : "not showing" };
-}
-
 /* ---------- editing helpers ---------- */
 
 /** The editor shows a rule's `when` as a flat "all of" list. */
@@ -425,7 +399,6 @@ export function newRule(profile: RuleProfile): Rule {
     id: uid("rule", profile.rules.map((r) => r.id)),
     name: "New rule",
     enabled: true,
-    screen: null,
     when: { all: [] },
     do: { click: { target: { fixed: { x: 0.5, y: 0.5 } } } },
     then: { wait: { ms: DEFAULT_WAIT_MS } },

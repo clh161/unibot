@@ -327,3 +327,45 @@ fn template_tracks_a_moving_crop_and_respects_cooldown() {
         action.target
     );
 }
+
+#[test]
+fn legacy_checks_are_independent_after_save_and_do_not_change_click_sources() {
+    let mut file: serde_json::Value = serde_json::from_str(POPUP).unwrap();
+    let check = serde_json::json!({"region":{"id":"same","rgb":GOLD,"rect":{"x":0.0,"y":0.0,"width":0.3,"height":0.3}}});
+    file["screens"][0]["check"] = check;
+    let mut rule = file["rules"][0].clone();
+    rule["when"]["pixel"]["id"] = "same".into();
+    rule["when"] = serde_json::json!({"all":[{"screen":{"id":"popup"}},rule["when"]]});
+    rule["do"]["click"]["target"] = serde_json::json!({"found":{"from":"same"}});
+    let mut second = rule.clone();
+    second["id"] = "other".into();
+    second["then"] = serde_json::json!({"waitUntil":{"check":{"not":{"screen":{"id":"popup"}}},"timeoutMs":500}});
+    file["rules"] = serde_json::json!([rule, second]);
+    let profile = RuleProfile::from_json(&file.to_string()).unwrap();
+    let saved = profile.to_json().unwrap();
+    assert!(!saved.contains("\"screen"));
+    assert_eq!(profile, RuleProfile::from_json(&saved).unwrap());
+    let mut img = frame();
+    paint(&mut img, 5, 15, 10, 10, GOLD);
+    paint(&mut img, 45, 155, 10, 10, GREEN);
+    assert_eq!(
+        decide(&mut engine(&saved), &img, 0).unwrap().target,
+        Point::new(0.505, 0.805)
+    );
+    // A reference cannot supply a fallback position to an unfinished click.
+    file["rules"][0]["do"]["click"]["target"] = serde_json::json!({"found":{}});
+    let partial: RuleProfile = serde_json::from_value(file).unwrap();
+    let (ready, skipped) = partial.runnable().unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(ready.rules[0].id, "other");
+}
+
+#[test]
+fn unfinished_legacy_checks_cannot_become_clicks() {
+    for path in ["/screens/0/check", "/rules/0/when"] {
+        let mut file: serde_json::Value = serde_json::from_str(POPUP).unwrap();
+        *file.pointer_mut(path).unwrap() = serde_json::json!({"all":[]});
+        let profile: RuleProfile = serde_json::from_value(file).unwrap();
+        assert!(profile.runnable().unwrap().0.rules.is_empty());
+    }
+}

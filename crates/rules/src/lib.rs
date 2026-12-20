@@ -1,11 +1,12 @@
 //! Colour rules built in the panel instead of code.
 //!
-//! A [`RuleProfile`] holds named screens and an ordered list of rules. Each
+//! A [`RuleProfile`] holds an ordered list of rules. Each
 //! frame, [`RuleEngine`] walks the rules from top to bottom and proposes the
 //! first one whose checks pass. The usual two-frame [`unibot_core::ActionGate`]
 //! still confirms every click before it is sent.
 mod eval;
 mod explain;
+mod legacy;
 mod live;
 mod model;
 mod store;
@@ -16,7 +17,7 @@ pub use explain::{
     ColourSearch, Explain, FrameTest, RuleTest, explain, find_colour, pixel_at, test_frame,
 };
 pub use live::{LiveRules, rules_status, runnable};
-pub use model::{After, Check, Rule, RuleAction, RuleProfile, Screen, Target};
+pub use model::{After, Check, Rule, RuleAction, RuleProfile, Target};
 pub use store::{
     CustomProfile, PanelSettings, RuleStore, SnapshotMeta, profile_key, start_profile,
 };
@@ -69,10 +70,7 @@ impl GameModule for RuleEngine {
             let done = match hold {
                 Hold::Until(until) => now >= *until,
                 Hold::Check { check, deadline } => {
-                    now >= *deadline
-                        || FrameEvaluator::new(observation.frame, &self.profile)
-                            .check(check)
-                            .passed
+                    now >= *deadline || FrameEvaluator::new(observation.frame).check(check).passed
                 }
             };
             if !done {
@@ -81,16 +79,11 @@ impl GameModule for RuleEngine {
             self.hold = None;
         }
 
-        let mut eval = FrameEvaluator::new(observation.frame, &self.profile);
+        let mut eval = FrameEvaluator::new(observation.frame);
 
         let enabled = self.profile.rules.iter().filter(|r| r.enabled).count();
         for rule in self.profile.rules.iter().filter(|r| r.enabled) {
             if self.cooling(rule, now) {
-                continue;
-            }
-            if let Some(id) = rule.screen.as_deref()
-                && !eval.screen(id)
-            {
                 continue;
             }
             let outcome = eval.check(&rule.when);

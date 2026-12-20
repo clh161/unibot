@@ -17,7 +17,6 @@ import {
   reshapeRect,
   withColor,
   ruleVerdict,
-  screenVerdict,
   starterProfile,
   toleranceFix,
   uid,
@@ -27,7 +26,6 @@ import {
   type RGB,
   type Rule,
   type RuleProfile,
-  type Screen,
 } from "./model";
 
 /* ---------- helpers ---------- */
@@ -53,10 +51,9 @@ const at = (x: number, y: number): Pt => ({ x: (x + 0.5) / W, y: (y + 0.5) / H }
 
 const pixel = (pt: Pt, rgb: RGB, tolerance = 0): Check => ({ pixel: { point: pt, rgb, tolerance } });
 
-const profileWith = (rules: Rule[], screens: Screen[] = []): RuleProfile => ({
+const profileWith = (rules: Rule[]): RuleProfile => ({
   name: "Test",
   referenceSize: [W, H],
-  screens,
   rules,
 });
 
@@ -65,7 +62,6 @@ function rule(id: string, when: Check, extra: Partial<Rule> = {}): Rule {
     id,
     name: id,
     enabled: true,
-    screen: null,
     when,
     do: { click: { target: { fixed: { x: 0.5, y: 0.5 } } } },
     then: "nothing",
@@ -160,17 +156,10 @@ describe("region checks", () => {
   });
 });
 
-describe("screens and groups", () => {
+describe("groups", () => {
   const f = paint(frameOf(BLUE), 0, 0, RED);
-  const city: Screen = { id: "city", name: "City", check: pixel(at(0, 0), RED) };
-  const shop: Screen = { id: "shop", name: "Shop", check: pixel(at(0, 0), [0, 255, 0]) };
-  const p = profileWith([], [city, shop]);
+  const p = profileWith([]);
 
-  it("evaluates a screen by its own check", () => {
-    expect(evaluate(f, { screen: { id: "city" } }, p).passed).toBe(true);
-    expect(evaluate(f, { screen: { id: "shop" } }, p).passed).toBe(false);
-    expect(evaluate(f, { screen: { id: "missing" } }, p).passed).toBe(false);
-  });
 
   it("combines checks with all / any / not", () => {
     const yes = pixel(at(0, 0), RED);
@@ -183,10 +172,6 @@ describe("screens and groups", () => {
     expect(evaluate(f, { not: yes }, p).passed).toBe(false);
   });
 
-  it("stops on a screen that refers to itself instead of looping", () => {
-    const loop: Screen = { id: "loop", name: "Loop", check: { screen: { id: "loop" } } };
-    expect(evaluate(f, { screen: { id: "loop" } }, profileWith([], [loop])).passed).toBe(false);
-  });
 });
 
 /* ---------- rules ---------- */
@@ -217,17 +202,13 @@ describe("evaluateRule", () => {
     expect(explainRule(f, r, profileWith([r]))).toBe("matched, but the click point is outside the window");
   });
 
-  it("skips disabled rules, rules off their screen, and rules with no checks", () => {
+  it("skips disabled rules and rules with no checks", () => {
     const off = rule("off", hit, { enabled: false });
-    const screen: Screen = { id: "shop", name: "Shop", check: miss };
-    const elsewhere = rule("elsewhere", hit, { screen: "shop" });
     const empty = rule("empty", { all: [] });
-    const p = profileWith([off, elsewhere, empty], [screen]);
+    const p = profileWith([off, empty]);
     expect(evaluateRule(f, off, p).status).toBe("disabled");
-    expect(evaluateRule(f, elsewhere, p).status).toBe("off-screen");
     expect(evaluateRule(f, empty, p).status).toBe("no-match");
     expect(explainRule(f, off, p)).toBe("rule is off");
-    expect(explainRule(f, elsewhere, p)).toBe('screen "Shop" is not showing');
     expect(explainRule(f, empty, p)).toBe("no checks yet");
   });
 
@@ -266,7 +247,7 @@ describe("explaining a failing check", () => {
     expect(explainCheck(f, pixel(at(5, 5), [141, 100, 100]), p)).toMatch(/^a different colour is here \(off by 41/);
   });
 
-  it("explains points outside the window, inverted checks, regions and screens", () => {
+  it("explains points outside the window, inverted checks, regions", () => {
     expect(explainCheck(f, pixel({ x: 2, y: 0 }, BLUE), p)).toBe("the point is outside the window");
     expect(explainCheck(f, { not: pixel(at(5, 5), [103, 100, 100], 5) }, p)).toBe(
       "colour is present (off by 3, within ±5), but this check wants it absent",
@@ -276,8 +257,6 @@ describe("explaining a failing check", () => {
     expect(explainCheck(f, { not: { region: { rect, rgb: BLUE, tolerance: 4, minPixels: 1 } } }, p)).toBe(
       "the colour is present (99 px)",
     );
-    const shop: Screen = { id: "shop", name: "Shop", check: pixel(at(0, 0), RED) };
-    expect(explainCheck(f, { screen: { id: "shop" } }, profileWith([], [shop]))).toBe('screen "Shop" is not showing');
   });
 
   it("names the first failing check of a rule by its number", () => {
@@ -338,14 +317,6 @@ describe("test on every snapshot", () => {
     expect(ruleVerdict(snaps.red, fallback, p)).toEqual({ ok: true, text: "clicks" });
   });
 
-  it("shows a screen as showing or not, and an empty screen never shows", () => {
-    const screen: Screen = { id: "s", name: "S", check: { all: [pixel(at(5, 5), RED)] } };
-    const empty: Screen = { id: "e", name: "E", check: { all: [] } };
-    const p = profileWith([], [screen, empty]);
-    expect(screenVerdict(snaps.red, screen, p)).toEqual({ ok: true, text: "showing" });
-    expect(screenVerdict(snaps.blue, screen, p)).toEqual({ ok: false, text: "not showing" });
-    expect(screenVerdict(snaps.red, empty, p)).toEqual({ ok: false, text: "not showing" });
-  });
 });
 
 /* ---------- editing helpers ---------- */
@@ -366,7 +337,7 @@ describe("editing helpers", () => {
     const p = profileWith([rule("rule-1", { all: [] })]);
     const r = newRule(p);
     expect(r.id).toBe("rule-2");
-    expect(r).toMatchObject({ enabled: true, screen: null, when: { all: [] }, cooldownMs: 0 });
+    expect(r).toMatchObject({ enabled: true, when: { all: [] }, cooldownMs: 0 });
     expect(r.do.click.target).toEqual({ fixed: { x: 0.5, y: 0.5 } });
     expect(r.then).toEqual({ wait: { ms: 100 } });
     expect(evaluateRule(frameOf(BLUE), r, p).status).toBe("no-match");
@@ -374,7 +345,7 @@ describe("editing helpers", () => {
 
   it("starts every profile with an empty rule file", () => {
     const first = starterProfile({ title: "My game" });
-    expect(first).toEqual({ name: "My game", referenceSize: [390, 690], screens: [], rules: [] });
+    expect(first).toEqual({ name: "My game", referenceSize: [390, 690], rules: [] });
     // A fresh copy each time, so Reset cannot be changed by earlier edits.
     first.rules.push(newRule(first));
     expect(starterProfile({ title: "My game" }).rules).toEqual([]);
@@ -396,7 +367,6 @@ describe("check colours", () => {
     expect(withColor({ not: region }, [9, 9, 9])).toEqual({ not: { region: { ...region.region, rgb: [9, 9, 9] } } });
     const pixel = { pixel: { point: { x: 0.5, y: 0.5 }, rgb: [1, 2, 3] as [number, number, number], tolerance: 0 } };
     expect(withColor(pixel, [4, 5, 6])).toEqual({ pixel: { ...pixel.pixel, rgb: [4, 5, 6] } });
-    expect(withColor({ screen: { id: "s" } }, [4, 5, 6])).toEqual({ screen: { id: "s" } });
   });
 });
 

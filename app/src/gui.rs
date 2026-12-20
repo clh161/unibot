@@ -443,6 +443,14 @@ struct RulesText {
     revision: String,
 }
 
+/// Import through the same legacy conversion as the engine and MCP.
+#[tauri::command]
+fn rules_normalize(json: String) -> Result<String, String> {
+    let profile: unibot_rules::RuleProfile =
+        serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    profile.to_json().map_err(|e| e.to_string())
+}
+
 /// The profile's saved rule file, or an empty one.
 #[tauri::command]
 async fn rules_load(key: String) -> Result<RulesText, String> {
@@ -452,7 +460,7 @@ async fn rules_load(key: String) -> Result<RulesText, String> {
             .load_with_revision(game.key())
             .map_err(|error| format!("{error:#}"))?;
         Ok(RulesText {
-            json: text.unwrap_or_else(|| game.starter_rules()),
+            json: rules_normalize(text.unwrap_or_else(|| game.starter_rules()))?,
             revision,
         })
     })
@@ -784,6 +792,7 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
             create_profile,
             update_profile,
             delete_profile,
+            rules_normalize,
             rules_load,
             rules_revision,
             rules_save,

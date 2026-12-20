@@ -84,7 +84,7 @@ impl CustomProfile {
 
     /// The empty rule file a new profile starts from.
     pub fn starter_rules(&self) -> String {
-        serde_json::json!({"name": self.title, "referenceSize": [390, 690], "screens": [], "rules": []})
+        serde_json::json!({"name": self.title, "referenceSize": [390, 690], "rules": []})
             .to_string()
     }
 }

@@ -132,6 +132,8 @@ export interface Backend {
   updateProfile(key: string, title: string, windowApp: string): Promise<void>;
   /** Deletes a profile with its rules and snapshots. */
   deleteProfile(key: string): Promise<void>;
+  /** Convert imported JSON into the current rule format before editing. */
+  normalizeRules(json: string): Promise<string>;
   /** The profile's rule file as JSON (the saved copy, else an empty one) and its revision. */
   loadRules(key: string): Promise<RulesText>;
   /**
@@ -170,6 +172,7 @@ const tauriBackend: Backend = {
   createProfile: (title, windowApp) => invoke<string>("create_profile", { title, windowApp }),
   updateProfile: (key, title, windowApp) => invoke("update_profile", { key, title, windowApp }),
   deleteProfile: (key) => invoke("delete_profile", { key }),
+  normalizeRules: (json) => invoke<string>("rules_normalize", { json }),
   loadRules: (key) => invoke<RulesText>("rules_load", { key }),
   saveRules: (key, json, expectedRevision) => invoke<SavedRules>("rules_save", { key, json, expectedRevision }),
   rulesRevision: (key) => invoke<string>("rules_revision", { key }),
@@ -220,7 +223,7 @@ export function mockBackend(): Backend {
   const activity = [
     "Challenge tower · Two-frame check passed",
     "Get tower rewards · Waiting for cooldown",
-    "Go to Tower · Watching for the City screen",
+    "Go to Tower · Waiting for checks",
     "No rule matches · Waiting",
   ];
   let profile = params.get("profile") ?? profiles[0]?.key ?? "";
@@ -370,9 +373,13 @@ export function mockBackend(): Backend {
     },
     // Rules live in localStorage and captures in memory, so the Rules tab
     // can be tried without the Rust core.
+    async normalizeRules(json) {
+      if (/"screens?"\s*:/.test(json)) throw new Error("Open older profiles in the desktop app to convert them.");
+      return json;
+    },
     async loadRules(key) {
       const saved = localStorage.getItem(`unibot.rules.${key}.v1`);
-      if (saved) return { json: saved, revision: revisionOf(saved) };
+      if (saved) return { json: await this.normalizeRules(saved), revision: revisionOf(saved) };
       const revision = revisionOf(null);
       if (key === "sample-idle-game") {
         return { json: JSON.stringify((await import("../../../profiles/sample-idle-game.json")).default), revision };
