@@ -510,7 +510,21 @@ function ActivityCard({ view }: { view: PanelView }) {
 }
 
 /** One full-width bar: state, run time and what the bot sees, with the profile picker on the right. */
-function StatusCard({ view, children }: { view: PanelView; children?: ReactNode }) {
+function StatusCard({ view, refresh, children }: { view: PanelView; refresh: () => Promise<void>; children: ReactNode }) {
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const toggleIndicators = async (enabled: boolean) => {
+    setSaving(true);
+    setSaveError("");
+    try {
+      await backend.setClickIndicators(enabled);
+      await refresh();
+    } catch (error) {
+      setSaveError(`Could not save click indicators. ${error}`);
+    } finally {
+      setSaving(false);
+    }
+  };
   const label = { running: "Running", paused: "Paused", stopping: "Stopping…" }[view.state];
   return (
     <section className={`card status status-${view.state}`}>
@@ -523,7 +537,13 @@ function StatusCard({ view, children }: { view: PanelView; children?: ReactNode 
           <span className="runtime" title="Time spent running">
             <ClockIcon /> {formatDuration(view.runSeconds)}
           </span>
+          <label className="indicator-switch" title={view.preview ? "Mark preview targets with a dashed amber ring" : "Mark clicks with a green ring on the target window"}>
+            <input type="checkbox" role="switch" checked={view.showClickIndicators} disabled={saving}
+              onChange={(event) => toggleIndicators(event.currentTarget.checked)} />
+            Show click indicators
+          </label>
         </div>
+        {saveError && <p role="alert" className="modal-error">{saveError}</p>}
         <p className="detail">{view.state === "stopping" ? "Stopping the bot…" : view.detail}</p>
       </div>
       {children && <div className="status-side">{children}</div>}
@@ -747,7 +767,7 @@ export default function App() {
               }}
             />
           )}
-          <StatusCard view={view}>
+          <StatusCard view={view} refresh={refresh}>
             <ProfilePicker
               view={view}
               onPick={(key) => act(() => backend.selectProfile(key))}

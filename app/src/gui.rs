@@ -187,6 +187,7 @@ struct PanelView {
     profiles: Vec<ProfileView>,
     profile: &'static str,
     preview: bool,
+    show_click_indicators: bool,
     state: RunState,
     detail: String,
     run_seconds: u64,
@@ -253,6 +254,7 @@ impl PanelState {
                 .collect(),
             profile: game.key(),
             preview: self.preview,
+            show_click_indicators: snapshot.show_click_indicators,
             state: if stopped {
                 RunState::Stopping
             } else if snapshot.running {
@@ -287,6 +289,15 @@ fn panel_view(state: State<'_, PanelState>) -> PanelView {
         custom::refresh_if_changed(&store);
     }
     state.view()
+}
+
+#[tauri::command]
+fn set_click_indicators(state: State<'_, PanelState>, enabled: bool) -> Result<(), String> {
+    store()?
+        .update_settings(|s| s.show_click_indicators = Some(enabled))
+        .map_err(|error| format!("{error:#}"))?;
+    state.control.set_click_indicators(enabled);
+    Ok(())
 }
 
 #[tauri::command]
@@ -658,6 +669,34 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )
 }
 
+/// Sleep between animations and keep at most one redraw on the main queue.
+/// Even if the UI stalls the next frame uses the current run and wall time.
+fn start_indicators(app: tauri::AppHandle, control: Arc<RunControl>) {
+    thread::spawn(move || {
+        let (done, drawn) = std::sync::mpsc::channel();
+        while control.wait_for_ripple() {
+            loop {
+                let control = Arc::clone(&control);
+                let done = done.clone();
+                if app
+                    .run_on_main_thread(move || {
+                        let frame = control.ripple_frame(std::time::Instant::now());
+                        unibot_platform::draw_ripple(frame);
+                        let _ = done.send(frame.is_some());
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                if drawn.recv() != Ok(true) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(16));
+            }
+        }
+    });
+}
+
 pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
     enter_app_bundle()?;
     if let Err(error) = RuleStore::default_location().and_then(|store| custom::load(&store)) {
@@ -670,6 +709,9 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
         save_profile(game);
     }
     let control = Arc::new(RunControl::new(false));
+    if let Ok(store) = store() {
+        control.set_click_indicators(store.settings().show_click_indicators.unwrap_or(true));
+    }
     control.select(game);
     control.fail(game.ready_message());
     let finished = Arc::new(AtomicBool::new(false));
@@ -791,6 +833,7 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             panel_view,
+            set_click_indicators,
             run_bot,
             pause_bot,
             select_profile,
@@ -816,6 +859,7 @@ pub fn run(profile: Option<String>, preview: bool) -> Result<()> {
             hotkey::hotkey_hold
         ])
         .setup(move |app| {
+            start_indicators(app.handle().clone(), Arc::clone(&control));
             let handle = app.handle().clone();
             let control = Arc::clone(&control);
             let finished = Arc::clone(&finished);

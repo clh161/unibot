@@ -35,6 +35,20 @@ async function dialog() {
 beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
+it("toggles click indicators while running and remembers the choice across launches and modes", async () => {
+  await openApp("?running");
+  const indicator = () => screen.getByRole("switch", { name: "Show click indicators" }) as HTMLInputElement;
+  expect(indicator().checked).toBe(true);
+  fireEvent.click(indicator());
+  await waitFor(() => expect(indicator().checked).toBe(false));
+  expect(screen.getByText("Running", { selector: ".status-pill" })).toBeTruthy();
+  cleanup();
+  await openApp("?preview");
+  expect(indicator().checked).toBe(false);
+  fireEvent.click(indicator());
+  await waitFor(() => expect(indicator().checked).toBe(true));
+});
+
 describe("profiles", () => {
   it("creates a profile, selects it, and lists it in the menu", async () => {
     await openApp();

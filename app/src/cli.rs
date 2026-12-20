@@ -103,7 +103,7 @@ pub enum Command {
         /// one used.
         #[arg(long, alias = "game")]
         profile: Option<String>,
-        /// Check rules and log what would be clicked, without clicking.
+        /// Mark and log proposed clicks without sending them.
         #[arg(long)]
         preview: bool,
     },
@@ -133,7 +133,7 @@ pub const DEFAULT_INTERVAL_MS: u64 = 10;
 #[derive(Clone)]
 pub struct WatchArgs {
     pub window: Option<u32>,
-    /// Execute clicks; preview only logs them.
+    /// Execute clicks. Preview marks and logs proposed clicks.
     pub live: bool,
     /// Send clicks directly to the target window without moving the pointer or focusing it.
     pub background: bool,

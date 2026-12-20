@@ -18,7 +18,7 @@ objc2-foundation = { version = "0.3", features = ["NSData", "NSArray", "NSDictio
 objc2-vision = { version = "0.3", features = ["VNRecognizeTextRequest", "VNRequestHandler", "VNObservation", "VNRequest", "VNTypes"] }
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSGraphicsContext", "NSWorkspace", "objc2-core-graphics"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSGraphicsContext", "NSBitmapImageRep", "NSColor", "NSControl", "NSGraphics", "NSImage", "NSImageRep", "NSImageView", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace", "objc2-core-graphics"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

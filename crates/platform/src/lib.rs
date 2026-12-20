@@ -21,9 +21,13 @@ pub use macos::{
 #[cfg(target_os = "macos")]
 pub use vision::recognize;
 
+#[cfg(any(target_os = "macos", windows, test))]
+mod ripple;
 #[cfg(windows)]
 mod win32;
 pub mod win32_logic;
+#[cfg(any(target_os = "macos", windows))]
+pub use ripple::{Ripple, draw_ripple};
 #[cfg(windows)]
 pub use win32::{
     Capture, Desktop, accessibility_allowed, attach_parent_console, escape_pressed,

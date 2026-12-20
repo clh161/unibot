@@ -361,6 +361,9 @@ fn launch_opens_the_last_profile_or_falls_back() {
 #[test]
 fn tab_and_snapshot_choices_are_remembered_and_forgotten_with_the_profile() {
     let (store, dir) = temp_store("prefs");
+    store
+        .update_settings(|s| s.show_click_indicators = Some(false))
+        .unwrap();
     store.save_last_profile(Some("farm")).unwrap();
     store.save_last_tab("rules").unwrap();
     assert!(store.save_last_tab("settings").is_err());
@@ -382,6 +385,7 @@ fn tab_and_snapshot_choices_are_remembered_and_forgotten_with_the_profile() {
     assert!(settings.snapshots.is_empty());
     assert_eq!(settings.last_profile, None);
     assert_eq!(settings.last_tab.as_deref(), Some("rules"));
+    assert_eq!(settings.show_click_indicators, Some(false));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

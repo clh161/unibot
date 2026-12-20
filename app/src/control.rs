@@ -1,17 +1,22 @@
 use crate::cli::PanelGame;
 use std::{
     sync::{
-        Mutex,
+        Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 use unibot_core::{ActivityLog, ActivitySummary};
+use unibot_platform::Ripple;
+
+const RIPPLE_DURATION: Duration = Duration::from_millis(350);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameToken(u64);
 
 struct State {
+    show_click_indicators: bool,
+    ripple: Option<(Ripple, Instant)>,
     running: bool,
     generation: u64,
     accumulated: Duration,
@@ -21,12 +26,14 @@ struct State {
 }
 
 pub struct PanelSnapshot {
+    pub show_click_indicators: bool,
     pub running: bool,
     pub detail: String,
     pub profile: PanelGame,
 }
 
 pub struct RunControl {
+    ripple_ready: Condvar,
     stop: AtomicBool,
     state: Mutex<State>,
     /// Lock order: `state` before `log`, never the other way round.
@@ -46,8 +53,11 @@ impl RunControl {
 
     fn new_at(running: bool, now: Instant) -> Self {
         Self {
+            ripple_ready: Condvar::new(),
             stop: AtomicBool::new(false),
             state: Mutex::new(State {
+                show_click_indicators: true,
+                ripple: None,
                 running,
                 generation: 0,
                 accumulated: Duration::ZERO,
@@ -62,6 +72,7 @@ impl RunControl {
     pub fn snapshot(&self) -> PanelSnapshot {
         let state = self.state.lock().unwrap();
         PanelSnapshot {
+            show_click_indicators: state.show_click_indicators,
             running: state.running && !self.is_stopped(),
             detail: state.detail.clone(),
             profile: state.profile,
@@ -70,6 +81,58 @@ impl RunControl {
 
     pub fn profile(&self) -> PanelGame {
         self.state.lock().unwrap().profile
+    }
+
+    pub fn set_click_indicators(&self, enabled: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.show_click_indicators = enabled;
+        if !enabled {
+            state.ripple = None;
+        }
+    }
+
+    /// One animation at a time. A different target takes over immediately.
+    pub fn indicate(&self, token: FrameToken, ripple: Ripple, now: Instant) {
+        let mut state = self.state.lock().unwrap();
+        if !state.show_click_indicators
+            || self.is_stopped()
+            || !state.running
+            || state.generation != token.0
+        {
+            return;
+        }
+        if let Some((last, start)) = state.ripple
+            && last == ripple
+            && now.duration_since(start) < RIPPLE_DURATION
+        {
+            return;
+        }
+        state.ripple = Some((ripple, now));
+        self.ripple_ready.notify_one();
+    }
+
+    pub fn wait_for_ripple(&self) -> bool {
+        let _guard = self
+            .ripple_ready
+            .wait_while(self.state.lock().unwrap(), |s| {
+                s.ripple.is_none() && !self.is_stopped()
+            })
+            .unwrap();
+        !self.is_stopped()
+    }
+
+    pub fn ripple_frame(&self, now: Instant) -> Option<(Ripple, f32)> {
+        let mut state = self.state.lock().unwrap();
+        let (ripple, start) = state.ripple?;
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed >= RIPPLE_DURATION {
+            state.ripple = None;
+            return None;
+        }
+        Some((
+            ripple,
+            elapsed.as_secs_f32() / RIPPLE_DURATION.as_secs_f32(),
+        ))
     }
 
     /// Switch profile. Only allowed while paused, and it invalidates every
@@ -113,6 +176,7 @@ impl RunControl {
         }
         state.resumed_at = now;
         state.running = running;
+        state.ripple = None;
         state.generation = state.generation.wrapping_add(1);
         let mut log = self.log.lock().unwrap();
         if running {
@@ -207,8 +271,10 @@ impl RunControl {
     }
 
     pub fn stop(&self) {
-        let _state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.ripple = None;
         self.stop.store(true, Ordering::Relaxed);
+        self.ripple_ready.notify_one();
     }
     pub fn is_stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
@@ -222,6 +288,58 @@ impl RunControl {
 mod tests {
     use super::*;
     use std::sync::{Arc, Barrier, mpsc};
+
+    #[test]
+    fn repeated_clicks_share_a_ripple_until_expiry_and_stale_clicks_cannot_restart_it() {
+        use unibot_core::{Point, WindowGeometry};
+        use unibot_platform::WindowInfo;
+
+        let control = RunControl::new(true);
+        let window = WindowInfo {
+            id: 1,
+            pid: 2,
+            layer: 0,
+            app: String::new(),
+            title: String::new(),
+            focused: false,
+            geometry: WindowGeometry {
+                x: 0,
+                y: 0,
+                width: 400,
+                height: 300,
+            },
+        };
+        let first = Ripple::new(&window, Point::new(0.5, 0.5), false).unwrap();
+        let next = Ripple::new(&window, Point::new(0.8, 0.5), false).unwrap();
+        let token = control.frame().unwrap();
+        let start = Instant::now();
+        let half = start + RIPPLE_DURATION / 2;
+        assert!(control.snapshot().show_click_indicators);
+        control.indicate(token, first, start);
+        control.indicate(token, first, half);
+        assert_eq!(control.ripple_frame(half), Some((first, 0.5)));
+        control.indicate(token, next, half);
+        assert_eq!(control.ripple_frame(half), Some((next, 0.)));
+        assert_eq!(control.ripple_frame(half + RIPPLE_DURATION), None);
+
+        let now = half + RIPPLE_DURATION;
+        control.indicate(token, first, now);
+        control.set_click_indicators(false);
+        control.indicate(token, next, now);
+        assert_eq!(control.ripple_frame(now), None);
+        control.set_click_indicators(true);
+        assert_eq!(control.ripple_frame(now), None);
+        control.indicate(token, next, now);
+        assert_eq!(control.ripple_frame(now), Some((next, 0.)));
+        control.pause();
+        control.resume();
+        control.indicate(token, first, now);
+        assert_eq!(control.ripple_frame(now), None);
+        control.indicate(control.frame().unwrap(), first, now);
+        control.stop();
+        assert_eq!(control.ripple_frame(now), None);
+        assert!(!control.wait_for_ripple());
+    }
 
     #[test]
     fn starts_paused_and_run_pause_are_idempotent() {

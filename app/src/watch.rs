@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use unibot_core::{ActionGate, Decision, GameModule, Observation};
-use unibot_platform::{Desktop, accessibility_allowed};
+use unibot_platform::{Desktop, Ripple, accessibility_allowed};
 
 /// The window `id`, or the only iPhone Mirroring window.
 pub fn select_window(id: Option<u32>) -> Result<u32> {
@@ -178,6 +178,9 @@ fn watch_loop(
                 && let Some(action) = &decision.action
             {
                 control.log_preview(&decision.status, window_point(&capture, action.target));
+                if let Some(ripple) = Ripple::new(&capture.window, action.target, true) {
+                    control.indicate(frame, ripple, Instant::now());
+                }
             }
             if args.live
                 && ready
@@ -193,6 +196,9 @@ fn watch_loop(
                     desktop.click(&capture, action.target)?;
                 }
                 control.log_click(&decision.status, window_point(&capture, action.target));
+                if let Some(ripple) = Ripple::new(&capture.window, action.target, false) {
+                    control.indicate(frame, ripple, Instant::now());
+                }
                 let now = control.elapsed().saturating_sub(active_start);
                 game.action_completed(action, now);
                 gate.committed(now);
