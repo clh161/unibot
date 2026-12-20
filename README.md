@@ -53,6 +53,10 @@ The first build downloads and compiles the dependencies, so it takes a few minut
 
 🧪 Builds from source run as **Unibot Dev**, with an amber icon with a DEV ribbon and a **Dev** badge in the panel, so you can tell them from an installed release. Unibot Dev has its own bundle identifier, so macOS asks for its permissions separately and it keeps its own window size. It shares your profiles, rules and snapshots with the released app.
 
+**Keep macOS permissions across local builds.** If you have an Apple Development certificate, run `security find-identity -v -p codesigning` and put its 40-character fingerprint alone in `.tools/unibot-dev-signing` in this checkout. The file is ignored by Git and the private key stays in Keychain. If enabling this after building, run `touch app/build.rs` once so Cargo sees the new file.
+
+Launch using `sh scripts/cargo.sh run`. The macOS launcher signs and verifies the whole Dev bundle before replacing the previous one. Copying a bare executable into the bundle breaks its signature. You may need to grant permissions again when first switching to signed builds or changing signing identities. If signing fails, check Keychain and the configured fingerprint. Keep the signed Dev app and its build logs private. They can contain your signing identity and local paths. Nightly builds are unaffected.
+
 1. The panel opens **paused** on an empty profile called **My game**. Use the pencil next to it to rename it and pick the app whose window it should watch. You can also choose **New profile** in the Profile menu.
 2. Open the **Rules** tab and press **Capture** to screenshot the window.
 3. Build rules on the snapshot (see below), then go back to **Control** and press **Run**.
