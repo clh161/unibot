@@ -57,7 +57,6 @@ const regionRule = {
   id: "tap",
   name: "Tap button",
   enabled: true,
-  screen: null,
   when: { all: [{ region: { rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.1 }, rgb: DARK, tolerance: 10, minPixels: 20 } }] },
   do: { click: { target: { found: { offset: { x: 0, y: 0 } } } } },
   then: { wait: { ms: 0 } },
@@ -85,7 +84,7 @@ function clickStage(x: number, y: number) {
 beforeEach(() => {
   saved.length = 0;
   revision = 1;
-  stored = { name: "Test", referenceSize: [W, H], screens: [], rules: [regionRule, emptyRule] } as unknown as RuleProfile;
+  stored = { name: "Test", referenceSize: [W, H], rules: [regionRule, emptyRule] } as unknown as RuleProfile;
   // jsdom has no 2D canvas; the editor only paints overlays with it.
   HTMLCanvasElement.prototype.getContext = (() =>
     new Proxy({}, {
@@ -97,6 +96,8 @@ afterEach(cleanup);
 describe("region colour", () => {
   it("shows the colour a region searches for, with ways to change it", async () => {
     await openEditor();
+    expect(screen.queryByText("Screens")).toBeNull();
+    expect(screen.queryByText("Only on screen")).toBeNull();
     expect(screen.getByText(/Region has #383941/)).toBeTruthy();
     expect((screen.getByLabelText("Hex colour of check 1") as HTMLInputElement).value).toBe("#383941");
     expect(screen.getByRole("button", { name: "Change colour of check 1" })).toBeTruthy();

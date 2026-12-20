@@ -46,7 +46,7 @@
 .name-input:hover, .name-input:focus { border-color: var(--card-border); outline: none; background: var(--card); }
 
 /* rule list */
-.rule-list, .screen-list, .bench { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.rule-list, .bench { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .rule-row { display: flex; align-items: center; border-radius: 9px; border: 1px solid transparent; }
 .rule-row.selected { background: rgba(56, 189, 248, 0.1); border-color: rgba(56, 189, 248, 0.45); }
 .rule-row.off .rule-name { color: var(--faint); }
@@ -61,9 +61,6 @@
 .state-dot.win { background: var(--green); opacity: 1; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25); }
 .state-dot.match { background: transparent; border: 2px solid var(--green); opacity: 1; }
 .state-dot.off { background: transparent; border: 1.5px dashed var(--faint); }
-.screens-head { margin-top: 4px; }
-.screen-row { width: 100%; display: grid; grid-template-columns: 9px 1fr auto; gap: 8px; align-items: center; padding: 6px; border-radius: 8px; border: 1px solid transparent; background: transparent; cursor: pointer; text-align: left; }
-.screen-row.selected { background: rgba(56, 189, 248, 0.1); border-color: rgba(56, 189, 248, 0.45); }
 
 .switch { flex: none; width: 30px; height: 18px; border-radius: 999px; border: 0; background: rgba(127, 127, 127, 0.35); position: relative; cursor: pointer; padding: 0; margin-left: 4px; }
 .switch span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: white; transition: transform 0.15s; }
@@ -162,7 +159,6 @@ option { background: var(--bg); }
 .check-title select { align-self: flex-start; margin-top: 2px; }
 .check-sub { font-family: var(--mono); font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .swatch.big { width: 26px; height: 26px; border-radius: 7px; flex: none; }
-.screen-swatch { display: grid; place-items: center; color: var(--accent); background: rgba(56, 189, 248, 0.14); }
 .verdict { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 12px; }
 .verdict.pass { background: rgba(34, 197, 94, 0.18); color: var(--green); }
 .verdict.fail { background: rgba(244, 63, 94, 0.16); color: var(--red); }

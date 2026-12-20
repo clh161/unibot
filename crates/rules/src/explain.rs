@@ -40,12 +40,6 @@ pub enum Explain {
         passed: bool,
         found: Option<Point>,
     },
-    Screen {
-        passed: bool,
-        id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        why: Option<Box<Explain>>,
-    },
     All {
         passed: bool,
         checks: Vec<Explain>,
@@ -66,7 +60,6 @@ impl Explain {
             Self::Pixel { passed, .. }
             | Self::Template { passed, .. }
             | Self::Region { passed, .. }
-            | Self::Screen { passed, .. }
             | Self::All { passed, .. }
             | Self::Any { passed, .. }
             | Self::Not { passed, .. } => *passed,
@@ -95,12 +88,8 @@ fn off(a: [u8; 3], b: [u8; 3]) -> u8 {
     (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0)
 }
 
-/// Explains `check` on `frame`, looking screens up in `profile`.
-pub fn explain(frame: &RgbaImage, profile: &RuleProfile, check: &Check) -> Explain {
-    explain_at(frame, profile, check, 0)
-}
-
-fn explain_at(frame: &RgbaImage, profile: &RuleProfile, check: &Check, depth: usize) -> Explain {
+/// Explains `check` on `frame`.
+pub fn explain(frame: &RgbaImage, check: &Check) -> Explain {
     match check {
         Check::Pixel {
             point,
@@ -154,41 +143,22 @@ fn explain_at(frame: &RgbaImage, profile: &RuleProfile, check: &Check, depth: us
                     .flatten(),
             }
         }
-        Check::Screen { id } => {
-            let inner = profile
-                .screens
-                .iter()
-                .find(|s| &s.id == id)
-                .filter(|_| depth < 16)
-                .map(|s| explain_at(frame, profile, &s.check, depth + 1));
-            Explain::Screen {
-                passed: inner.as_ref().is_some_and(Explain::passed),
-                id: id.clone(),
-                why: inner.filter(|e| !e.passed()).map(Box::new),
-            }
-        }
         Check::All(checks) => {
-            let checks: Vec<_> = checks
-                .iter()
-                .map(|c| explain_at(frame, profile, c, depth))
-                .collect();
+            let checks: Vec<_> = checks.iter().map(|c| explain(frame, c)).collect();
             Explain::All {
                 passed: checks.iter().all(Explain::passed),
                 checks,
             }
         }
         Check::Any(checks) => {
-            let checks: Vec<_> = checks
-                .iter()
-                .map(|c| explain_at(frame, profile, c, depth))
-                .collect();
+            let checks: Vec<_> = checks.iter().map(|c| explain(frame, c)).collect();
             Explain::Any {
                 passed: checks.iter().any(Explain::passed),
                 checks,
             }
         }
         Check::Not(inner) => {
-            let inner = explain_at(frame, profile, inner, depth);
+            let inner = explain(frame, inner);
             Explain::Not {
                 passed: !inner.passed(),
                 inner: Box::new(inner),
@@ -291,7 +261,7 @@ pub fn find_colour(
 pub struct RuleTest {
     pub id: String,
     pub enabled: bool,
-    /// Whether every check passed (and its screen shows, when it has one).
+    /// Whether every check passed.
     pub passed: bool,
     /// Where it would click, as window fractions.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -299,9 +269,6 @@ pub struct RuleTest {
     /// Why the bot skips this rule (unfinished or invalid), if it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
-    /// The rule's screen, when it is not showing.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub screen_missing: Option<String>,
     /// The check tree, for rules that did not pass (or every rule, with `verbose`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<Explain>,
@@ -312,8 +279,6 @@ pub struct RuleTest {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrameTest {
-    /// Ids of the screens showing.
-    pub screens: Vec<String>,
     /// The rule the bot would click first, if any.
     pub fires: Option<String>,
     pub click: Option<Point>,
@@ -331,12 +296,6 @@ pub fn test_frame(
 ) -> anyhow::Result<FrameTest> {
     use crate::model::{RuleAction, Target};
     let (runnable, skipped) = profile.runnable()?;
-    let screens: Vec<String> = runnable
-        .screens
-        .iter()
-        .filter(|s| explain(frame, &runnable, &s.check).passed())
-        .map(|s| s.id.clone())
-        .collect();
     let mut fires = None;
     let mut click = None;
     let mut rules = Vec::new();
@@ -357,13 +316,11 @@ pub fn test_frame(
                 passed: false,
                 click: None,
                 skipped: Some(why),
-                screen_missing: None,
                 why: None,
             });
             continue;
         };
-        let screen_missing = run.screen.clone().filter(|id| !screens.contains(id));
-        let why = explain(frame, &runnable, &run.when);
+        let why = explain(frame, &run.when);
         let target = match &run.action {
             RuleAction::Click {
                 target: Target::Fixed(point),
@@ -371,16 +328,14 @@ pub fn test_frame(
             RuleAction::Click {
                 target: Target::Found { offset, .. },
             } => match run.click_source() {
-                Some(source) if why.passed() => {
-                    crate::FrameEvaluator::new(frame, &runnable).position(source)
-                }
+                Some(source) if why.passed() => crate::FrameEvaluator::new(frame).position(source),
                 Some(_) => None,
                 None => why.found(),
             }
             .map(|f| Point::new(f.x + offset.x, f.y + offset.y)),
         }
         .filter(|p| p.validate().is_ok());
-        let passed = screen_missing.is_none() && why.passed() && target.is_some();
+        let passed = why.passed() && target.is_some();
         if passed && run.enabled && fires.is_none() {
             fires = Some(run.id.clone());
             click = target;
@@ -391,7 +346,6 @@ pub fn test_frame(
             passed,
             click: passed.then_some(target).flatten(),
             skipped: None,
-            screen_missing,
             why: (verbose || !why.passed()).then_some(why),
         });
     }
@@ -399,7 +353,6 @@ pub fn test_frame(
         rules.retain(|r| only.contains(&r.id));
     }
     Ok(FrameTest {
-        screens,
         fires,
         click,
         rules,

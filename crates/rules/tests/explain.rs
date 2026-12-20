@@ -56,9 +56,7 @@ fn picks_the_same_rule_and_point_as_the_engine() {
     let (pick, t) = test(&frame);
     assert_eq!(pick, engine_pick(&profile, &frame));
     assert_eq!(pick, None);
-    assert!(t.screens.is_empty());
-    let collect = &t.rules[0];
-    assert_eq!(collect.screen_missing.as_deref(), Some("popup"));
+    assert!(matches!(t.rules[0].why, Some(Explain::All { .. })));
     let half = &t.rules[2];
     assert!(half.skipped.as_deref().unwrap().contains("no checks yet"));
 
@@ -95,7 +93,6 @@ fn picks_the_same_rule_and_point_as_the_engine() {
     let (pick, t) = test(&frame);
     assert_eq!(pick, engine_pick(&profile, &frame));
     assert_eq!(t.fires.as_deref(), Some("collect"));
-    assert_eq!(t.screens, ["popup"]);
 
     // Only some rules listed; verbose keeps passing trees.
     let only = vec!["collect".to_string()];
@@ -111,12 +108,17 @@ fn a_missed_pixel_reports_the_colour_seen() {
     paint(&mut frame, 5, 15, 10, 10, [255, 200, 23]);
     paint(&mut frame, 45, 155, 10, 10, [30, 225, 90]);
     let t = test_frame(&frame, &profile, None, false).unwrap();
-    let Some(Explain::Pixel {
+    let Some(Explain::All { checks, .. }) = &t.rules[0].why else {
+        panic!("{:?}", t.rules[0]);
+    };
+    assert_eq!(checks.len(), 2);
+    assert!(checks[1].passed());
+    let Explain::Pixel {
         seen,
         off,
         tolerance,
         ..
-    }) = &t.rules[0].why
+    } = &checks[0]
     else {
         panic!("{:?}", t.rules[0]);
     };

@@ -1,7 +1,6 @@
 //! Evaluates checks against one captured frame.
-use crate::model::{Check, RuleProfile};
+use crate::model::Check;
 use image::RgbaImage;
-use std::collections::HashMap;
 use unibot_core::{Point, pixel_matches};
 
 /// The result of one check: whether it passed and, for region searches,
@@ -23,40 +22,17 @@ impl Outcome {
     };
 }
 
-/// Evaluates checks for one frame and caches each screen's result, so many
-/// rules scoped to the same screen cost one check.
 pub struct FrameEvaluator<'a> {
     last_template: Option<(&'a Check, Outcome)>,
     frame: &'a RgbaImage,
-    screens: HashMap<&'a str, &'a Check>,
-    cache: HashMap<&'a str, bool>,
 }
 
 impl<'a> FrameEvaluator<'a> {
-    pub fn new(frame: &'a RgbaImage, profile: &'a RuleProfile) -> Self {
+    pub fn new(frame: &'a RgbaImage) -> Self {
         Self {
             last_template: None,
             frame,
-            screens: profile
-                .screens
-                .iter()
-                .map(|s| (s.id.as_str(), &s.check))
-                .collect(),
-            cache: HashMap::new(),
         }
-    }
-
-    pub fn screen(&mut self, id: &'a str) -> bool {
-        if let Some(&known) = self.cache.get(id) {
-            return known;
-        }
-        // Validation guarantees the id exists and screens do not loop.
-        let passed = match self.screens.get(id).copied() {
-            Some(check) => self.check(check).passed,
-            None => false,
-        };
-        self.cache.insert(id, passed);
-        passed
     }
 
     /// Where a pixel or region check would be clicked: the pixel's own point
@@ -106,13 +82,6 @@ impl<'a> FrameEvaluator<'a> {
                     let outcome = template(self.frame, *width, *height, rgb, *tolerance);
                     self.last_template = Some((check, outcome));
                     outcome
-                }
-            }
-            Check::Screen { id } => {
-                if self.screen(id) {
-                    Outcome::PASS
-                } else {
-                    Outcome::FAIL
                 }
             }
             Check::All(checks) => {
