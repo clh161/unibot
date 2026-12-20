@@ -717,9 +717,11 @@ export default function App() {
             <KeyboardIcon />
           </button>
           <RunButtons view={view} hotkey={hotkey?.error ? "" : (hotkey?.shortcut ?? "")} onRun={() => act(() => backend.run())} onPause={() => act(() => backend.pause())} />
-          <span className={"mode " + (view.preview ? "mode-preview" : "mode-live")} title={view.preview ? "Preview: no clicks are sent" : undefined}>
-            {view.preview ? <>Preview<span className="mode-more"> · no clicks</span></> : "Live"}
-          </span>
+          {view.preview && (
+            <span className="mode mode-preview" title="Preview: no clicks are sent">
+              Preview<span className="mode-more"> · no clicks</span>
+            </span>
+          )}
         </div>
       </header>
 
