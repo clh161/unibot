@@ -58,7 +58,7 @@ impl File {
                 // instead of allowing a click on the gate alone.
                 let mut items = conjunction(when.take());
                 items.extend(conjunction(extra));
-                *when = Value::Object([("all".into(), Value::Array(items))].into());
+                when["all"] = Value::Array(items);
             }
             if let Some(check) = value.pointer_mut("/then/waitUntil/check") {
                 migration.expand(check, 0)?;
