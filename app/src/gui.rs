@@ -98,9 +98,9 @@ fn enter_app_bundle() -> Result<()> {
     {
         install_signed_dev(&executable, &app, cert)?;
     } else {
-        let binaries = app.join("Contents/MacOS");
-        fs::create_dir_all(&binaries).context("Cannot prepare Unibot.app")?;
-        fs::write(app.join("Contents/Info.plist"), identity::info_plist())?;
+        let contents = app.join("Contents");
+        prepare_bundle(&contents)?;
+        let binaries = contents.join("MacOS");
         let staging = binaries.join(format!(".unibot-{}.tmp", std::process::id()));
         fs::copy(&executable, &staging).context("Cannot prepare control-panel executable")?;
         fs::rename(&staging, &bundled).context("Cannot update control-panel executable")?;
@@ -109,6 +109,15 @@ fn enter_app_bundle() -> Result<()> {
         .args(std::env::args_os().skip(1))
         .exec();
     Err(error).context("Cannot start Unibot.app")
+}
+
+#[cfg(target_os = "macos")]
+fn prepare_bundle(contents: &std::path::Path) -> Result<()> {
+    fs::create_dir_all(contents.join("MacOS"))?;
+    fs::create_dir_all(contents.join("Resources"))?;
+    fs::write(contents.join("Resources/icon.icns"), identity::BUNDLE_ICON)?;
+    fs::write(contents.join("Info.plist"), identity::info_plist())?;
+    Ok(())
 }
 
 /// Sign a complete sibling bundle before swapping it into place. A missing
@@ -126,8 +135,7 @@ fn install_signed_dev(
     fs::create_dir(&stage).context("Cannot stage Unibot Dev")?;
     let result = (|| -> Result<()> {
         let contents = stage.join("Contents");
-        fs::create_dir_all(contents.join("MacOS"))?;
-        fs::write(contents.join("Info.plist"), identity::info_plist())?;
+        prepare_bundle(&contents)?;
         fs::copy(executable, contents.join("MacOS/unibot"))?;
         for args in [
             &["--force", "--sign", cert, "--timestamp=none"][..],
@@ -863,10 +871,7 @@ fn context() -> tauri::Context<tauri::Wry> {
     context
 }
 
-/// `cargo run` starts a bare binary, not a bundled `.app`, so macOS has no
-/// icon file to read and the Dock shows a blank tile. Setting the image on
-/// the running NSApplication gives every launch the Unibot icon (amber with
-/// a DEV ribbon for dev builds).
+/// Keep the running Dock tile consistent with the icon in the app bundle.
 #[cfg(target_os = "macos")]
 fn set_dock_icon() {
     use objc2::AllocAnyThread;
@@ -899,6 +904,26 @@ fn set_window_icon(app: &tauri::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bundle_declares_and_installs_the_icon_for_this_build() {
+        let root = std::env::temp_dir().join(format!("unibot-icon-test-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let contents = root.join("Contents");
+        prepare_bundle(&contents).unwrap();
+        let plist = fs::read_to_string(contents.join("Info.plist")).unwrap();
+        assert!(plist.contains("<key>CFBundleIconFile</key><string>icon.icns</string>"));
+        let icon = fs::read(contents.join("Resources/icon.icns")).unwrap();
+        assert!(icon.starts_with(b"icns"));
+        let expected: &[u8] = if identity::RELEASE {
+            include_bytes!("../icons/icon.icns")
+        } else {
+            include_bytes!("../icons/icon-dev.icns")
+        };
+        assert!(icon == expected);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

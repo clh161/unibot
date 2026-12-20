@@ -29,6 +29,14 @@ pub const DOCK_ICON: &[u8] = if RELEASE {
     include_bytes!("../icons/icon-dev-1024.png")
 };
 
+/// Finder and the Dock read this resource even when the app is closed.
+#[cfg(target_os = "macos")]
+pub const BUNDLE_ICON: &[u8] = if RELEASE {
+    include_bytes!("../icons/icon.icns")
+} else {
+    include_bytes!("../icons/icon-dev.icns")
+};
+
 #[cfg(any(target_os = "macos", test))]
 /// `app/Info.plist` (the released app's) with this build's name and identifier.
 pub fn info_plist() -> String {
