@@ -19,6 +19,7 @@ export interface PanelView {
   profiles: Profile[];
   profile: string;
   preview: boolean;
+  showClickIndicators: boolean;
   state: RunState;
   detail: string;
   runSeconds: number;
@@ -62,6 +63,7 @@ export interface SnapshotInfo {
 export interface PanelSettings {
   lastProfile: string | null;
   lastTab: string | null;
+  showClickIndicators?: boolean | null;
   /** The snapshot last shown in the Rules tab, by profile key. */
   snapshots: Record<string, string>;
 }
@@ -115,6 +117,7 @@ export interface AiClient {
 export interface Backend {
   view(): Promise<PanelView>;
   settings(): Promise<PanelSettings>;
+  setClickIndicators(enabled: boolean): Promise<void>;
   saveTab(tab: "control" | "rules"): Promise<void>;
   /** Remember the snapshot shown in a profile's Rules tab (null forgets it). */
   saveSnapshotChoice(key: string, id: string | null): Promise<void>;
@@ -161,6 +164,7 @@ const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 const tauriBackend: Backend = {
   view: () => invoke<PanelView>("panel_view"),
   settings: () => invoke<PanelSettings>("panel_settings"),
+  setClickIndicators: (enabled) => invoke("set_click_indicators", { enabled }),
   saveTab: (tab) => invoke("save_tab", { tab }),
   saveSnapshotChoice: (key, id) => invoke("save_snapshot_choice", { key, id }),
   run: () => invoke("run_bot"),
@@ -262,6 +266,9 @@ export function mockBackend(): Backend {
     async settings() {
       return loadSettings();
     },
+    async setClickIndicators(enabled) {
+      editSettings((s) => (s.showClickIndicators = enabled));
+    },
     async saveTab(tab) {
       editSettings((s) => (s.lastTab = tab));
     },
@@ -289,6 +296,7 @@ export function mockBackend(): Backend {
         profiles: [...profiles],
         profile,
         preview,
+        showClickIndicators: loadSettings().showClickIndicators ?? true,
         state: running ? "running" : "paused",
         detail,
         runSeconds: Math.floor(elapsed()),

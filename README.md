@@ -6,7 +6,7 @@ Unibot clicks app windows on macOS and Windows for you, following **colour rules
 
 - 🎨 **No-code rules**: pick colours from screenshots of the window, say where to click, and test every rule on every saved snapshot before running.
 - 🪟 **Background clicks**: the profile's app window is clicked without moving your pointer or bringing the window to the front.
-- 🛡️ **Guarded input**: every click needs two matching frames, a cooldown and a fresh capture. **Preview** mode never clicks and only logs what it would do.
+- 🛡️ **Guarded input**: every click needs two matching frames, a cooldown and a fresh capture. **Preview** mode marks and logs proposed clicks without sending them.
 - ⚡ **Native and fast**: capture and the rule loop are Rust; the panel is [Tauri](https://tauri.app) and React in the system's own WebView (WKWebView on macOS, WebView2 on Windows).
 
 ![Unibot building a colour rule and clicking a game](docs/demo.gif)
@@ -131,6 +131,7 @@ Your edits and the AI's never overwrite each other. Every write names the revisi
 ## Running and pausing ⏯️
 
 - **Run** starts the selected profile from fresh screenshots. **Pause** stops new clicks; any click already pressed finishes its release.
+- 🎯 **Show click indicators** on the Control tab marks sent clicks with a green ripple and Preview targets with a dashed amber ripple. Each ring fades in 350 ms. Rapid clicks at the same spot share a ring. Covered targets stay in the log. The switch is on by default and saved across profiles and restarts.
 - ⌨️ **Hotkey:** press **F16** in any app to run or pause, even while the game window has the keyboard. Click the keyboard button in the panel's header to change it or turn it off; it is saved as `runHotkey` in `settings.json`.
 - The profile can only be changed while paused, and switching invalidates every earlier observation, so the old profile can never click after a switch.
 - The status line and activity log say what the bot did and why it paused (Pause pressed, an error, or the window going away). If nothing was clicked for 3 minutes, the panel warns that the bot may be stuck.
@@ -154,7 +155,7 @@ The Windows build works like the Mac one, with a few differences:
 ```sh
 sh scripts/cargo.sh run                              # open the panel on the last profile
 sh scripts/cargo.sh run -- gui --profile my-game     # open it with a profile selected
-sh scripts/cargo.sh run -- gui --preview             # never click, only log
+sh scripts/cargo.sh run -- gui --preview             # mark and log targets without clicking
 sh scripts/cargo.sh run -- doctor                    # check permissions
 sh scripts/cargo.sh run -- windows                   # list windows and their IDs
 sh scripts/cargo.sh run -- mcp                       # MCP server on stdio (AI clients start this)

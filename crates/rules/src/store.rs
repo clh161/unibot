@@ -45,6 +45,8 @@ pub struct PanelSettings {
     /// The system-wide shortcut that runs or pauses the bot, such as
     /// "F16" or "Alt+Shift+Space". Absent means the default; empty means off.
     pub run_hotkey: Option<String>,
+    /// Show a ripple over each visible click target. Defaults to on.
+    pub show_click_indicators: Option<bool>,
 }
 
 /// The profile to open on launch: the one asked for on the command line,

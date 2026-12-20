@@ -712,3 +712,6 @@ impl Desktop {
         )
     }
 }
+
+mod indicator;
+pub(crate) use indicator::Indicator;

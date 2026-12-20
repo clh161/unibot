@@ -619,3 +619,6 @@ impl Desktop {
         Ok(())
     }
 }
+
+mod indicator;
+pub(crate) use indicator::Indicator;
